@@ -1,5 +1,8 @@
 Desktop alpha for Windows, macOS and Linux.
 
+- Import MP3 files and YouTube audio links into the Imported Audio playlist for offline playback.
+- Search shows music and podcast results as each provider responds.
+
 - Log in with Spotify on the Import page, then bring over some or all of your playlists and your mixes (Daily Mix, Discover Weekly, Release Radar and more). The sign-in session is kept encrypted on this computer.
 - Make a clean version in the song menu for explicit songs. Both the explicit and clean versions stay in your library, side by side. If no clean version turns up on its own, pick a YouTube upload from a list, with a preview.
 - Your mixes on Home: an artist mix for each favorite artist, plus Chill, Upbeat and Late Night mixes.

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile,writeFile,rename,mkdir,stat } from 'node:fs/promises';
+import { readFile,writeFile,rename,mkdir,stat,open,copyFile,rm } from 'node:fs/promises';
 import { createWriteStream,createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -10,6 +10,21 @@ import {isIP} from 'node:net';
 import { publicRequest } from './public-network.mjs';
 
 const run=promisify(execFile);
+
+export function youtubeVideoId(raw){
+  let url;
+  try {url=new URL(raw.trim());}catch{return null;}
+  if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.port)return null;
+  const parts=url.pathname.split('/').filter(Boolean);
+  let id;
+  if(url.hostname==='youtu.be'&&parts.length===1)id=parts[0];
+  else if(['youtube.com','www.youtube.com','m.youtube.com','music.youtube.com'].includes(url.hostname)){
+    if(url.pathname==='/watch')id=url.searchParams.get('v');
+    else if(parts.length===2&&['shorts','embed','live'].includes(parts[0]))id=parts[1];
+  }
+  return /^[A-Za-z0-9_-]{11}$/.test(id||'')?id:null;
+}
+
 export class Resolver {
   constructor(directory,binary,runtime,runner=run,requester=publicRequest){this.request=requester;this.directory=directory;this.binary=binary;this.runtime=runtime;this.run=runner;this.cache=new Map();this.active=new Map();this.tokens=new Map();this.tail=Promise.resolve();}
   async load(){await mkdir(this.directory,{recursive:true});try{for(const entry of JSON.parse(await readFile(path.join(this.directory,'sources.json'),'utf8')))if(entry.expires>Date.now()||entry.file)this.cache.set(entry.id,entry);}catch(e){if(e.code!=='ENOENT')throw e;}}
@@ -25,6 +40,7 @@ export class Resolver {
   async resolve(track,force=false,codec='auto'){
     const saved=this.cache.get(track.isrc);
     if(saved?.file){try{await stat(path.join(this.directory,saved.file));return this.token(saved);}catch{this.cache.delete(track.isrc);}}
+    if(track.source==='LOCAL')throw Error('The imported audio file is unavailable.');
     if(!force&&saved?.expires>Date.now()+60000)return this.token(saved);
     if(this.active.has(track.isrc))return this.active.get(track.isrc);
     const promise=(async()=>{
@@ -34,7 +50,8 @@ export class Resolver {
         let targetId=track.youtubeVideoId||saved?.videoId;
         const execute=async(hls=false)=>{
           const target=targetId?`https://www.youtube.com/watch?v=${targetId}`:`ytsearch1:${track.artist} ${track.title} ${hls?'official music video':'official audio'}`;
-          const format=hls?'bestaudio[protocol^=m3u8]/worst[protocol^=m3u8]/bestaudio':codec==='opus'?'bestaudio[acodec=opus][ext=webm]/bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio':'bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio/best';
+          const audioOnly=track.isrc.startsWith('youtube-import:');
+          const format=hls?(audioOnly?'bestaudio[protocol^=m3u8]/bestaudio':'bestaudio[protocol^=m3u8]/worst[protocol^=m3u8]/bestaudio'):codec==='opus'?'bestaudio[acodec=opus][ext=webm]/bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio':'bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio'+(audioOnly?'':'/best');
           let stdout;
           try{({stdout}=await this.run(this.binary,['--no-playlist','--no-warnings','--socket-timeout','15','--js-runtimes',`node:${this.runtime}`,'--extractor-args',`youtube:player_client=${hls?'web_safari':'visionos'}`,'--dump-single-json','-f',format,'--',target],{timeout:55000,maxBuffer:12e6,windowsHide:true,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}}));}
           catch(e){console.warn('Music lookup error:',String(e.stderr||e.message).replace(/https?:\/\/\S+/g,'[url]').slice(-1000));throw Error('Could not find an available music stream. Try another song or update Cadence.');}
@@ -43,7 +60,7 @@ export class Resolver {
           targetId=/^[A-Za-z0-9_-]{11}$/.test(item.id)?item.id:targetId;
           const headers={};for(const [name,value]of Object.entries(item.http_headers||{}))if(['user-agent','accept','accept-language','origin','referer'].includes(name.toLowerCase())&&typeof value==='string'&&value.length<2000)headers[name]=value;
           const pieces=u.pathname.split('/'),signedAddress=u.searchParams.get('ip')||decodeURIComponent(pieces[pieces.indexOf('ip')+1]||'');
-          return {url:item.url,videoId:targetId,headers,family:isIP(signedAddress)||undefined,kind:String(item.protocol).startsWith('m3u8')?'hls':'direct',mime:item.ext==='webm'?'audio/webm':item.ext==='ogg'?'audio/ogg':'audio/mp4'};
+          return {url:item.url,videoId:targetId,title:item.title,artist:item.channel||item.uploader,durationMs:Math.round((Number(item.duration)||0)*1000),headers,family:isIP(signedAddress)||undefined,kind:String(item.protocol).startsWith('m3u8')?'hls':'direct',mime:item.ext==='webm'?'audio/webm':item.ext==='ogg'?'audio/ogg':'audio/mp4'};
         };
         let resolved=await execute(codec==='hls');
         if(resolved.kind!=='hls'){
@@ -53,7 +70,7 @@ export class Resolver {
           }
           else if(status!==200&&status!==206)throw Error(`Music provider returned HTTP ${status}. Try another song.`);
         }
-        ({url,mime,videoId}=resolved);extra={kind:resolved.kind,headers:resolved.headers,family:resolved.family};
+        ({url,mime,videoId}=resolved);extra={kind:resolved.kind,headers:resolved.headers,family:resolved.family,...(track.isrc.startsWith('youtube-import:')?{metadata:{title:resolved.title,artist:resolved.artist,durationMs:resolved.durationMs}}:{})};
       }
       const u=new URL(url);if(u.protocol!=='https:')throw Error('Only HTTPS audio is supported.');
       const remoteExpiry=u.searchParams.has('expire')?Number(u.searchParams.get('expire'))*1000-120000:null;
@@ -111,6 +128,38 @@ export class Resolver {
     };
     const file=await save(entry.url);
     this.cache.set(track.isrc,{...entry,file,offlineAssets:assets,track,expires:0});await this.persist();return {saved:true};
+  }
+  async importMp3(source){
+    const input=await open(source,'r');
+    try {
+      const info=await input.stat(),header=Buffer.alloc(3);
+      await input.read(header);
+      if(!info.isFile()||info.size<4||info.size>500e6||path.extname(source).toLowerCase()!=='.mp3'
+        ||(header.toString()!=='ID3'&&!(header[0]===255&&(header[1]&224)===224)))throw Error('Choose a valid MP3 file.');
+    }finally{await input.close();}
+    const id=randomUUID(),file=id+'.mp3',destination=path.join(this.directory,file);
+    const track={isrc:'local:'+id,title:path.basename(source,path.extname(source)),artist:'Unknown artist',durationMs:0,source:'LOCAL'};
+    try{
+      await copyFile(source,destination);
+      this.cache.set(track.isrc,{id:track.isrc,file,track,mime:'audio/mpeg',expires:0});
+      await this.persist();
+      return track;
+    }catch(error){
+      this.cache.delete(track.isrc);
+      await rm(destination,{force:true});
+      throw error;
+    }
+  }
+  async importYoutube(id){
+    if(!/^[A-Za-z0-9_-]{11}$/.test(id))throw Error('Invalid YouTube video.');
+    const track={isrc:'youtube-import:'+id,title:'YouTube audio',artist:'YouTube',source:'YOUTUBE',youtubeVideoId:id,albumArtUrl:`https://i.ytimg.com/vi/${id}/hqdefault.jpg`};
+    await this.resolve(track);
+    const entry=this.cache.get(track.isrc);
+    if(entry?.file)return entry.track;
+    const metadata=entry?.metadata||{};
+    const imported={...track,title:metadata.title||track.title,artist:metadata.artist||track.artist,durationMs:metadata.durationMs||0};
+    await this.download(imported);
+    return imported;
   }
   async download(track){
     const source=await this.resolve(track),entry=this.tokens.get(new URL(source.url).pathname.split('/').at(-1));if(entry.file)return {saved:true};
