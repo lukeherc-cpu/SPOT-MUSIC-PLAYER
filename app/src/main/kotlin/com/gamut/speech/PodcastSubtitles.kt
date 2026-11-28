@@ -88,13 +88,7 @@ class PodcastSubtitles @Inject constructor(@ApplicationContext private val conte
                         result
                     }
                     currentCoroutineContext().ensureActive()
-                    val additions = Json.parseToJsonElement(result).jsonArray.mapNotNull { value ->
-                        val o = value.jsonObject
-                        val start = o.getValue("start").jsonPrimitive.long.coerceAtLeast(0)
-                        val end = o.getValue("end").jsonPrimitive.long.coerceAtMost(pcm.size / 16L)
-                        val text = o.getValue("text").jsonPrimitive.content.trim()
-                        if (text.isBlank() || end <= start) null else SubtitleCue(next + start, next + end, text)
-                    }
+                    val additions = decodeCues(result, next, pcm.size / 16L)
                     cues.removeAll { it.startMs >= next && it.startMs < next + WINDOW }
                     cues.addAll(additions); cues.sortBy { it.startMs }
                 }
@@ -109,6 +103,36 @@ class PodcastSubtitles @Inject constructor(@ApplicationContext private val conte
             if (activeId == track.isrc) mutable.update { it.copy(working = false, error = "Couldn't generate subtitles for this audio. Playback can continue.") }
         }
     }
+    internal suspend fun previewCues(track: Track, startMs: Long): List<SubtitleCue> = withContext(Dispatchers.IO) {
+        try {
+            val saved = load(cacheFile(track))
+            if (startMs in saved.second) return@withContext saved.first.filter { it.startMs in startMs until startMs + WINDOW }
+            val source = track.directAudioUrl ?: return@withContext emptyList()
+            val pcm = PodcastPcmDecoder.decode(source, startMs, WINDOW)
+            if (pcm.size < 8_000 || pcm.sumOf { it.toDouble() * it } / pcm.size <= .000004) return@withContext emptyList()
+            val result = nativeLock.withLock {
+                currentCoroutineContext().ensureActive()
+                WhisperNative.load()
+                WhisperNative.transcribe(model().absolutePath, pcm, "auto").toString(Charsets.UTF_8)
+            }
+            decodeCues(result, startMs, pcm.size / 16L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun decodeCues(result: String, offsetMs: Long, lengthMs: Long): List<SubtitleCue> =
+        Json.parseToJsonElement(result).jsonArray.mapNotNull { value ->
+            val cue = value.jsonObject
+            val start = cue.getValue("start").jsonPrimitive.long.coerceAtLeast(0)
+            val end = cue.getValue("end").jsonPrimitive.long.coerceAtMost(lengthMs)
+            val text = cue.getValue("text").jsonPrimitive.content.trim()
+            text.takeIf { it.isNotBlank() && end > start }?.let { SubtitleCue(offsetMs + start, offsetMs + end, it) }
+        }
+
+    @Synchronized
     internal fun model(): File {
         val target = File(context.filesDir, "speech/ggml-tiny-q5_1.bin")
         if (target.isFile && target.length() == 32_152_673L) return target
@@ -137,5 +161,5 @@ class PodcastSubtitles @Inject constructor(@ApplicationContext private val conte
         val part = File(file.path + ".part"); part.writeText(root.toString()); check(part.renameTo(file))
         directory.listFiles { candidate -> candidate.extension == "json" }?.sortedByDescending { it.lastModified() }?.drop(100)?.forEach { it.delete() }
     }
-    companion object { private const val WINDOW = 20_000L }
+    companion object { internal const val WINDOW = 20_000L }
 }

@@ -1,6 +1,8 @@
 package com.gamut.core.database
 
+import androidx.room.withTransaction
 import com.gamut.core.model.LocalAudioIndex
+import com.gamut.core.model.Track
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -16,7 +18,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 @Singleton
-class DownloadIndex @Inject constructor(database: GamutDatabase) : LocalAudioIndex {
+class DownloadIndex @Inject constructor(private val database: GamutDatabase) : LocalAudioIndex {
     private val dao = database.downloadDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -27,6 +29,11 @@ class DownloadIndex @Inject constructor(database: GamutDatabase) : LocalAudioInd
     override fun pathFor(isrc: String): String? = downloads.value[isrc]?.localFilePath
 
     suspend fun save(entity: DownloadEntity) = dao.upsert(entity)
+
+    suspend fun saveWithTrack(track: Track, entity: DownloadEntity) = database.withTransaction {
+        database.trackDao().upsert(track.toEntity())
+        dao.upsert(entity)
+    }
 
     suspend fun remove(isrc: String): String? {
         val path = downloads.value[isrc]?.localFilePath

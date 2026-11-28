@@ -10,6 +10,7 @@ import com.gamut.core.database.DownloadIndex
 import com.gamut.core.player.MusicPlayer
 import com.gamut.core.sync.SyncManager
 import com.gamut.feature.library.localUri
+import com.gamut.feature.library.isLocal
 import com.gamut.feature.resolver.AndroidYtDlpEngine
 import com.gamut.feature.resolver.AudioSourceRepository
 import com.gamut.feature.resolver.ResolveTrackSourceUseCase
@@ -53,11 +54,12 @@ class GamutApplication :
         podcastStore.observe(player, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
         player.setSourceResolver { track, forceRefresh, onProgress ->
             track.localUri()?.let { return@setSourceResolver it.toString() }
-            if (!forceRefresh) {
+            if (!forceRefresh || track.isLocal) {
                 downloadIndex.pathFor(track.isrc)?.let(::File)?.takeIf { it.exists() }?.let {
                     return@setSourceResolver Uri.fromFile(it).toString()
                 }
             }
+            if (track.isLocal) return@setSourceResolver null
             track.directAudioUrl?.takeIf { track.source == com.gamut.core.model.TrackSource.PODCAST }?.let { return@setSourceResolver it }
             val source = resolveTrackSource(track).getOrNull() ?: return@setSourceResolver null
             onProgress(0.5f)

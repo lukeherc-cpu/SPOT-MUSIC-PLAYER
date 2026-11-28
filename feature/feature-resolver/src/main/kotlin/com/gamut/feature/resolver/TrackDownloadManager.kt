@@ -8,8 +8,6 @@ import android.net.Uri
 import android.os.SystemClock
 import com.gamut.core.database.DownloadEntity
 import com.gamut.core.database.DownloadIndex
-import com.gamut.core.database.TrackDao
-import com.gamut.core.database.toEntity
 import com.gamut.core.model.Track
 import com.gamut.core.player.StreamQuality
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -24,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -59,9 +58,9 @@ class TrackDownloadManager @Inject constructor(
     private val resolveTrackSource: ResolveTrackSourceUseCase,
     private val audioSources: AudioSourceRepository,
     private val newPipe: NewPipeYoutubeSource,
+    private val ytDlp: AndroidYtDlpEngine,
     @Named("youtube") private val client: OkHttpClient,
     private val index: DownloadIndex,
-    private val trackDao: TrackDao,
     private val storageSettings: StorageSettings,
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
@@ -89,21 +88,24 @@ class TrackDownloadManager @Inject constructor(
     private var firstTitle: String? = null
     private var runLabel: String? = null
 
-    private val queue = Channel<Track>(Channel.UNLIMITED)
+    private data class RequestTrack(val track: Track, val audioOnly: Boolean)
+
+    private val queue = Channel<RequestTrack>(Channel.UNLIMITED)
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile private var running: Pair<String, Job>? = null
-    private val failedTracks = ConcurrentHashMap<String, Track>()
+    private val failedTracks = ConcurrentHashMap<String, RequestTrack>()
 
     init {
         appScope.launch(Dispatchers.IO) {
             dir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
         }
         appScope.launch {
-            for (track in queue) {
+            for (request in queue) {
+                val track = request.track
                 awaitNetworkAllowed(track.isrc)
                 if (cancelled.remove(track.isrc)) continue
-                val job = launch { process(track) }
+                val job = launch { process(request) }
                 running = track.isrc to job
                 job.join()
                 running = null
@@ -111,7 +113,7 @@ class TrackDownloadManager @Inject constructor(
         }
     }
 
-    fun download(tracks: List<Track>, label: String? = null) {
+    fun download(tracks: List<Track>, label: String? = null, audioOnly: Boolean = false) {
         val fresh = tracks.distinctBy { it.isrc }.filter { track ->
             val live = transient.value[track.isrc]
             !index.downloads.value.containsKey(track.isrc) && (live == null || live is DownloadState.Failed)
@@ -123,7 +125,7 @@ class TrackDownloadManager @Inject constructor(
         fresh.forEach { failedTracks.remove(it.isrc) }
         transient.update { it + fresh.associate { track -> track.isrc to DownloadState.Queued } }
         batchState.update { it.copy(total = it.total + fresh.size) }
-        fresh.forEach { queue.trySend(it) }
+        fresh.forEach { queue.trySend(RequestTrack(it, audioOnly)) }
         runCatching { context.startForegroundService(Intent(context, DownloadService::class.java)) }
     }
 
@@ -142,7 +144,7 @@ class TrackDownloadManager @Inject constructor(
 
     fun retryFailed() {
         val again = failedTracks.values.toList()
-        if (again.isNotEmpty()) download(again)
+        again.groupBy { it.audioOnly }.forEach { (audioOnly, requests) -> download(requests.map { it.track }, audioOnly = audioOnly) }
     }
 
     fun clearFailed() {
@@ -158,21 +160,28 @@ class TrackDownloadManager @Inject constructor(
         transient.update { current -> current.filterKeys { it !in ids } }
     }
 
-    private suspend fun process(track: Track) {
+    private suspend fun process(request: RequestTrack) {
+        val (track, audioOnly) = request
         val id = track.isrc
         batchState.update { it.copy(current = track.title) }
         setState(id, DownloadState.Active(0f))
         try {
-            val file = fetch(track)
-            saveMetadata(track)
-            index.save(DownloadEntity(id, file.absolutePath, System.currentTimeMillis(), file.length()))
-            setState(id, DownloadState.Done)
-            recordResult(track.title, ok = true)
+            val file = fetch(track, audioOnly)
+            withContext(NonCancellable) {
+                try {
+                    index.saveWithTrack(track, DownloadEntity(id, file.absolutePath, System.currentTimeMillis(), file.length()))
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
+                }
+                setState(id, DownloadState.Done)
+                recordResult(track.title, ok = true)
+            }
         } catch (e: CancellationException) {
             transient.update { it - id }
             throw e
         } catch (e: Exception) {
-            failedTracks[id] = track
+            failedTracks[id] = request
             setState(id, DownloadState.Failed(e.message ?: "Download failed"))
             recordResult(track.title, ok = false)
         } finally {
@@ -180,7 +189,7 @@ class TrackDownloadManager @Inject constructor(
         }
     }
 
-    private suspend fun fetch(track: Track): File = withContext(Dispatchers.IO) {
+    private suspend fun fetch(track: Track, audioOnly: Boolean): File = withContext(Dispatchers.IO) {
         val id = track.isrc
         dir.mkdirs()
         if (dir.usableSpace < MIN_FREE_BYTES) throw IOException("Not enough storage")
@@ -188,7 +197,7 @@ class TrackDownloadManager @Inject constructor(
         val base = id.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val part = File(dir, "$base.part").also { it.delete() }
 
-        var url = bestUrl(videoId, refresh = false)
+        var url = bestUrl(videoId, refresh = false, audioOnly = audioOnly)
         var stream = streamKey(url)
         var attempts = 0
         var lastEmit = 0L
@@ -206,7 +215,7 @@ class TrackDownloadManager @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 if (++attempts > MAX_ATTEMPTS) throw e
                 delay(500L * attempts)
-                url = bestUrl(videoId, refresh = true)
+                url = bestUrl(videoId, refresh = true, audioOnly = audioOnly)
                 if (streamKey(url) != stream) {
                     part.delete()
                     stream = streamKey(url)
@@ -220,14 +229,15 @@ class TrackDownloadManager @Inject constructor(
         target
     }
 
-    private suspend fun bestUrl(videoId: String, refresh: Boolean): String {
+    private suspend fun bestUrl(videoId: String, refresh: Boolean, audioOnly: Boolean): String {
         val best = storageSettings.current.downloadQuality == DownloadQuality.BEST
-        if (best) newPipe.bestAudioUrl(videoId).getOrNull()?.let { return it }
-        return audioSources.audioUrl(
-            videoId,
-            forceRefresh = refresh,
-            quality = if (best) StreamQuality.HIGH else StreamQuality.NORMAL,
-        ).getOrThrow()
+        if (best || audioOnly) newPipe.bestAudioUrl(videoId).getOrNull()?.let { return it }
+        val quality = if (best) StreamQuality.HIGH else StreamQuality.NORMAL
+        if (audioOnly) {
+            if (refresh) ytDlp.forget(videoId)
+            return ytDlp.audioUrl(videoId, quality, audioOnly = true).getOrThrow()
+        }
+        return audioSources.audioUrl(videoId, forceRefresh = refresh, quality = quality).getOrThrow()
     }
 
     private suspend fun pump(url: String, part: File, onProgress: (Long, Long) -> Unit) {
@@ -278,14 +288,6 @@ class TrackDownloadManager @Inject constructor(
                 }
             }
         }
-    }
-
-    private suspend fun saveMetadata(track: Track) {
-        try {
-            trackDao.upsert(track.toEntity())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) { }
     }
 
     private suspend fun awaitNetworkAllowed(isrc: String) {

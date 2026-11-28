@@ -26,6 +26,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -38,8 +39,10 @@ import com.gamut.core.model.PlaybackState
 import com.gamut.core.model.QueueState
 import com.gamut.core.model.RepeatMode
 import com.gamut.core.model.Track
+import com.gamut.core.model.TrackSource
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.cos
@@ -49,14 +52,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 @OptIn(UnstableApi::class)
 @Singleton
@@ -245,6 +247,7 @@ class Media3MusicPlayer @Inject constructor(
     private var loadedIsrc: String? = null
     private var positionJob: Job? = null
     private var loadJob: Job? = null
+    private var directSource: Pair<String, String>? = null
     private var resolver: TrackSourceResolver? = null
 
     private var transitioning = false
@@ -491,11 +494,9 @@ class Media3MusicPlayer @Inject constructor(
 
     override fun play(track: Track, sourceUrl: String) {
         ensureSessionService()
-        loadJob?.cancel()
-        positionJob?.cancel()
         syncQueuePositionTo(track)
-        beginLoad(startAt = 0f, bufferFrom = 0f)
-        startMedia(track, sourceUrl)
+        directSource = track.isrc to sourceUrl
+        loadAtPos(pos, explicitUrl = sourceUrl)
     }
 
     override fun pause() {
@@ -511,8 +512,9 @@ class Media3MusicPlayer @Inject constructor(
 
     override fun resume() {
         val track = currentTrack ?: return
+        if (loadJob?.isActive == true) return
         ensureSessionService()
-        if (loadedIsrc == track.isrc) resumePlayer() else loadAtPos(pos)
+        if (loadedIsrc == track.isrc) resumePlayer() else loadAtPos(pos, explicitUrl = directSource?.takeIf { it.first == track.isrc }?.second)
     }
 
     override fun seekTo(positionMs: Long) {
@@ -670,35 +672,47 @@ class Media3MusicPlayer @Inject constructor(
         return if (player.mediaItemCount > i + 1) player.getMediaItemAt(i + 1).mediaId else null
     }
 
-    private fun loadAtPos(p: Int, startPositionMs: Long = 0L, forceRefresh: Boolean = false) {
+    private fun loadAtPos(p: Int, startPositionMs: Long = 0L, forceRefresh: Boolean = false, explicitUrl: String? = null) {
         val track = trackAt(p) ?: return
         loadJob?.cancel()
+        prefetchJob?.cancel()
         positionJob?.cancel()
-        beginLoad(startAt = RESOLVE_START, bufferFrom = RESOLVE_END)
+        beginLoad(startAt = RESOLVE_START, bufferFrom = CACHE_END)
         pos = p
         currentTrack = track
+        loadedIsrc = null
         publishQueue()
         streamDuration.value = 0L
         transitioning = true
-        state.value = PlaybackState.Playing(startPositionMs, track)
+        state.value = PlaybackState.Loading
         resetVolume()
         player.pause()
+        player.clearMediaItems()
 
-        if (resolver == null) {
-            transitioning = false
-            state.value = PlaybackState.Paused(0L, track)
-            return
-        }
         loadJob = scope.launch {
-            val url = resolveUrl(track, forceRefresh) { done ->
-                raiseProgress(RESOLVE_START + (RESOLVE_END - RESOLVE_START) * done.coerceIn(0f, 1f))
-            }
-            if (url == null) {
-                transitioning = false
-                state.value = PlaybackState.Paused(0L, track)
-            } else {
+            try {
+                val cachedUrl = if (explicitUrl == null && !forceRefresh && track.source != TrackSource.PODCAST) {
+                    sourceUrlFor(track.isrc)?.takeIf { isRemote(it) && withContext(Dispatchers.IO) { isFullyCached(it) } }
+                } else null
+                val url = explicitUrl ?: cachedUrl ?: resolveUrl(track, forceRefresh) { done ->
+                    raiseProgress(RESOLVE_START + (RESOLVE_END - RESOLVE_START) * done.coerceIn(0f, 1f))
+                } ?: error("Couldn't find playable audio. Try again.")
                 raiseProgress(RESOLVE_END)
-                startMedia(track, url, soft = true, startPositionMs = startPositionMs)
+                try {
+                    prepareMusic(track, url, reportProgress = true)
+                    startMedia(track, url, startPositionMs)
+                } catch (e: IOException) {
+                    if (explicitUrl != null || forceRefresh || resolver == null) throw e
+                    val refreshed = resolveUrl(track, forceRefresh = true) ?: throw e
+                    prepareMusic(track, refreshed, reportProgress = true)
+                    startMedia(track, refreshed, startPositionMs)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                transitioning = false
+                state.value = PlaybackState.Error("Couldn't load the full track. Try again.")
+                updateAwaiting()
             }
         }
     }
@@ -719,18 +733,13 @@ class Media3MusicPlayer @Inject constructor(
         return null
     }
 
-    private fun startMedia(track: Track, url: String, soft: Boolean = false, startPositionMs: Long = 0L) {
-        currentTrack = track
+    private fun startMedia(track: Track, url: String, startPositionMs: Long) {
         loadedIsrc = track.isrc
         streamDuration.value = 0L
-        if (!soft) {
-            transitioning = false
-            state.value = PlaybackState.Loading
-        }
-        resetVolume()
+        raiseProgress(CACHE_END)
         player.setMediaItem(buildMediaItem(track, url), startPositionMs)
+        player.playWhenReady = true
         player.prepare()
-        player.play()
         trackBuffering()
         updateAwaiting()
     }
@@ -832,7 +841,7 @@ class Media3MusicPlayer @Inject constructor(
         armTried = pair
         armingJob?.cancel()
         armingJob = scope.launch {
-            val url = resolveUrl(next, forceRefresh = false) ?: return@launch
+            val url = prepareUpcoming(next) ?: return@launch
             if (currentTrack?.isrc != current.isrc || peekNextPos()?.let { trackAt(it)?.isrc } != next.isrc) return@launch
             val slot = standbySlot ?: newSlot(handleFocus = false).also { standbySlot = it }
             val i = player.currentMediaItemIndex
@@ -945,9 +954,8 @@ class Media3MusicPlayer @Inject constructor(
             if (!prefetchAllowed()) return@launch
             val upcoming = upcomingTracks(if (isCharging()) 2 else 1)
             upcoming.forEachIndexed { index, track ->
-                val url = resolveUrl(track, forceRefresh = false) ?: return@forEachIndexed
+                val url = prepareUpcoming(track) ?: return@forEachIndexed
                 if (index == 0) attachNext(track, url)
-                warmCache(url)
             }
         }
     }
@@ -980,26 +988,55 @@ class Media3MusicPlayer @Inject constructor(
         player.addMediaItem(buildMediaItem(track, url))
     }
 
-    private suspend fun warmCache(url: String) = withContext(Dispatchers.IO) {
-        if (url.startsWith("file:")) return@withContext
-        try {
-            val spec = DataSpec.Builder()
-                .setUri(url)
-                .setKey(cacheKeyFor(url))
-                .setPosition(0)
-                .setLength(WARM_BYTES)
-                .build()
-            val writer = CacheWriter(cacheFactory.createDataSource(), spec, null, null)
-            val onCancel = currentCoroutineContext().job.invokeOnCompletion { cause -> if (cause != null) writer.cancel() }
-            try {
-                writer.cache()
-            } finally {
-                onCancel.dispose()
-            }
+    private suspend fun prepareUpcoming(track: Track): String? {
+        val url = resolveUrl(track, forceRefresh = false) ?: return null
+        return try {
+            prepareMusic(track, url)
+            synchronized(sourceUrls) { sourceUrls[track.isrc] = url }
+            url
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            null
         }
+    }
+
+    private suspend fun prepareMusic(track: Track, url: String, reportProgress: Boolean = false) {
+        if (track.source == TrackSource.PODCAST || !isRemote(url)) return
+        suspendCancellableCoroutine<Unit> { continuation ->
+            scope.launch(Dispatchers.IO) {
+                val result = runCatching {
+                    if (isFullyCached(url)) return@runCatching
+                    val spec = DataSpec.Builder().setUri(url).setKey(cacheKeyFor(url)).build()
+                    var progressStep = -1
+                    val writer = CacheWriter(cacheFactory.createDataSourceForDownloading(), spec, null) { length, cached, _ ->
+                        if (length > CACHE_MAX_BYTES || cached > CACHE_MAX_BYTES) throw IOException("Track is larger than the audio cache")
+                        if (reportProgress && length > 0) {
+                            val step = (cached * 100 / length).toInt().coerceIn(0, 100)
+                            if (step != progressStep) {
+                                progressStep = step
+                                scope.launch {
+                                    if (continuation.isActive) raiseProgress(RESOLVE_END + (CACHE_END - RESOLVE_END) * step / 100)
+                                }
+                            }
+                        }
+                    }
+                    continuation.invokeOnCancellation { writer.cancel() }
+                    writer.cache()
+                    if (!isFullyCached(url)) throw IOException("The audio cache is incomplete")
+                }
+                if (continuation.isActive) continuation.resumeWith(result)
+            }
+        }
+    }
+
+    private fun isRemote(url: String): Boolean = Uri.parse(url).scheme in listOf("https", "http")
+
+    private fun isFullyCached(url: String): Boolean {
+        val cache = cacheFactory.cache ?: return false
+        val key = cacheKeyFor(url) ?: url
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        return length > 0 && cache.isCached(key, 0L, length)
     }
 
     private fun prefetchAllowed(): Boolean {
@@ -1119,14 +1156,13 @@ class Media3MusicPlayer @Inject constructor(
     private companion object {
         const val RESTART_THRESHOLD_MS = 3_000L
         const val RESOLVE_START = 0.05f
-        const val RESOLVE_END = 0.7f
+        const val RESOLVE_END = 0.35f
+        const val CACHE_END = 0.95f
 
         const val BUFFER_FOR_PLAYBACK_MS = 500
 
         // Room for a few hundred songs, so songs played before replay from the device.
         const val CACHE_MAX_BYTES = 512L * 1024 * 1024
-
-        const val WARM_BYTES = 256L * 1024
 
         const val PREFETCH_DELAY_MS = 2_000L
         const val QUEUE_EDIT_PREFETCH_DELAY_MS = 500L
@@ -1158,7 +1194,7 @@ private class SchemeRoutingDataSource(private val local: DataSource, private val
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        active = if (dataSpec.uri.scheme == "file") local else remote
+        active = if (dataSpec.uri.scheme in listOf("file", "content")) local else remote
         return active.open(dataSpec)
     }
 
