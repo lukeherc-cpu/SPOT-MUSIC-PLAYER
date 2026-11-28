@@ -57,8 +57,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Singleton
@@ -395,6 +395,7 @@ class Media3MusicPlayer @Inject constructor(
                 if (failing != null && error.errorCode / 1000 == 2 && recover(failing, player.currentPosition)) return
                 transitioning = false
                 state.value = PlaybackState.Error("Playback could not start")
+                updateAwaiting()
             }
         })
     }
@@ -691,10 +692,7 @@ class Media3MusicPlayer @Inject constructor(
 
         loadJob = scope.launch {
             try {
-                val cachedUrl = if (explicitUrl == null && !forceRefresh && track.source != TrackSource.PODCAST) {
-                    sourceUrlFor(track.isrc)?.takeIf { isRemote(it) && withContext(Dispatchers.IO) { isFullyCached(it) } }
-                } else null
-                val url = explicitUrl ?: cachedUrl ?: resolveUrl(track, forceRefresh) { done ->
+                val url = explicitUrl ?: resolveUrl(track, forceRefresh) { done ->
                     raiseProgress(RESOLVE_START + (RESOLVE_END - RESOLVE_START) * done.coerceIn(0f, 1f))
                 } ?: error("Couldn't find playable audio. Try again.")
                 raiseProgress(RESOLVE_END)
@@ -992,7 +990,6 @@ class Media3MusicPlayer @Inject constructor(
         val url = resolveUrl(track, forceRefresh = false) ?: return null
         return try {
             prepareMusic(track, url)
-            synchronized(sourceUrls) { sourceUrls[track.isrc] = url }
             url
         } catch (e: CancellationException) {
             throw e
