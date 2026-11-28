@@ -60,9 +60,19 @@ class NavigationSmokeTest {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         ActivityScenario.launch(MainActivity::class.java).use {
             assertTrue("Home did not become available", device.wait(Until.hasObject(By.text("Liked Songs")), 30000))
+            screenshot(device, "home")
+            val x = device.displayWidth / 2
+            val top = device.displayHeight / 3
+            val bottom = device.displayHeight * 3 / 4
+            repeat(3) {
+                if (!device.hasObject(By.text("Daily Mixes"))) device.swipe(x, bottom, x, top, 25)
+            }
             assertTrue(device.wait(Until.hasObject(By.text("Daily Mixes")), 5000))
             device.wait(Until.hasObject(By.text("Daily Mix 1")), 15000)
-            screenshot(device, "home")
+            repeat(3) {
+                if (!device.hasObject(By.text("Podcasts"))) device.swipe(x, top, x, bottom, 25)
+            }
+            assertTrue(device.wait(Until.hasObject(By.text("Podcasts")), 5000))
             device.findObject(By.text("Podcasts")).click()
             assertTrue(device.wait(Until.hasObject(By.text("Your shows")), 5000))
             screenshot(device, "podcasts")

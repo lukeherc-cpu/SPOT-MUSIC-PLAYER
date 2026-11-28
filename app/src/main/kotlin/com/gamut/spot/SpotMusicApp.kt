@@ -193,21 +193,22 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                 } }
                             }
                         }
-                        if (homeFilter != "Podcasts") {
-                            item { DailyMixRail(home.mixes, home.loading, vm::openMix) }
-                            if (home.personal.isNotEmpty()) item { DailyMixRail(home.personal, false, vm::openMix, title = "Made for you") }
-                            home.rails.flatMap { it.cards }.firstOrNull { it.type == "album" }?.let { card -> item { FeaturedRelease(card) { vm.openCard(card) } } }
-                        }
-                        if (homeFilter != "Music") {
-                            if (follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
-                            item { NewEpisodeRail(home.newEpisodes, newShows, vm) }
-                        }
+                        if (homeFilter == "Podcasts" && follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
                         if (homeFilter != "Music") item(key = "featured-podcast") {
                             if (home.episodes.isEmpty() && home.podcastsLoading) DiscoverySkeleton()
                             else PodcastEpisodeCards(
                                 if (homeFilter == "All") home.episodes.take(1) else home.episodes,
                                 vm, !fullPlayer, padding.calculateBottomPadding(), isPlaying && track?.source != TrackSource.PODCAST, track?.isrc,
                             )
+                        }
+                        if (homeFilter != "Podcasts") {
+                            item { DailyMixRail(home.mixes, home.loading, vm::openMix) }
+                            if (home.personal.isNotEmpty()) item { DailyMixRail(home.personal, false, vm::openMix, title = "Made for you") }
+                            home.rails.flatMap { it.cards }.firstOrNull { it.type == "album" }?.let { card -> item { FeaturedRelease(card) { vm.openCard(card) } } }
+                        }
+                        if (homeFilter != "Music") {
+                            if (homeFilter == "All" && follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
+                            item { NewEpisodeRail(home.newEpisodes, newShows, vm) }
                         }
                         if (homeFilter != "Podcasts" && !home.loading) {
                             home.rails.take(1).forEach { rail -> item("home-${rail.title}") { SCardRail(rail.title, rail.cards, vm::openCard) } }
