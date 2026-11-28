@@ -7,12 +7,80 @@ import {Catalog,decodeTrack,resource,artistInfo} from '../src/catalog.mjs';
 import {parseFeed} from '../src/podcasts.mjs';
 import {publicAddress} from '../src/public-network.mjs';
 import {Store} from '../src/store.mjs';
-import {withSavedVersions} from '../src/search.mjs';
-import {Resolver,rewriteManifest} from '../src/resolver.mjs';
+import {withSavedVersions,progressiveSearch} from '../src/search.mjs';
+import {Resolver,rewriteManifest,youtubeVideoId} from '../src/resolver.mjs';
 import {recommendations,browse,albumForTrack,US,seedArtists,radio} from '../src/discovery.mjs';
 import {parseTranscript,cleanVersion,cleanLyricText,decoderInput,lyrics,pickLyrics} from '../src/subtitles.mjs';
 import {Readable} from 'node:stream';
 import {get} from 'node:http';
+
+test('search publishes Spotify results while the podcast directory is still pending',async()=>{
+  const track={isrc:'test-song',title:'Example',artist:'Artist'};
+  const podcast={title:'Example',feedUrl:'https://example.org/feed'};
+  const {promise:podcasts,resolve:finishPodcasts}=Promise.withResolvers();
+  const {promise:first,resolve:publishFirst}=Promise.withResolvers();
+  const pending=progressiveSearch('Example',{search:async()=>({tracks:[track]})},()=>podcasts,{},publishFirst);
+  const partial=await first;
+  assert.deepEqual(partial.tracks,[track]);
+  assert.deepEqual(partial.shows,[]);
+  finishPodcasts([podcast]);
+  assert.deepEqual((await pending).shows,[podcast]);
+});
+
+test('imports MP3s into the library and plays the copied file after restart',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'spot-import-'));
+  try{
+    const source=path.join(directory,'Example.MP3');
+    const bytes=Buffer.from([255,251,144,0,1]);
+    await writeFile(source,bytes);
+    const resolver=new Resolver(path.join(directory,'audio'),'unused','unused');
+    await resolver.load();
+    const store=new Store(directory);
+    await store.load();
+    const track=await resolver.importMp3(source);
+    await store.importAudio([track,track]);
+    assert.deepEqual(store.snapshot().playlists[0].tracks.map(item=>[item.title,item.source]),[['Example','LOCAL']]);
+    await rm(source);
+    const restarted=new Resolver(resolver.directory,'unused','unused');
+    await restarted.load();
+    const token=await restarted.resolve(track);
+    const response=await restarted.response(new Request(token.url));
+    assert.equal(response.headers.get('content-type'),'audio/mpeg');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test('YouTube imports only accept supported video links',()=>{
+  assert.equal(youtubeVideoId('https://music.youtube.com/watch?v=aqz-KE-bpKQ'),'aqz-KE-bpKQ');
+  assert.equal(youtubeVideoId('https://youtu.be/aqz-KE-bpKQ?t=20'),'aqz-KE-bpKQ');
+  assert.equal(youtubeVideoId('https://youtube.com.evil.test/watch?v=aqz-KE-bpKQ'),null);
+  assert.equal(youtubeVideoId('https://www.youtube.com/playlist?list=abc'),null);
+});
+
+test('YouTube import selects audio only and persists the video metadata',async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'spot-youtube-import-'));
+  try{
+    const id='aqz-KE-bpKQ',url='https://rr1.googlevideo.com/videoplayback';
+    const bytes=Buffer.from('audio fixture');
+    const resolver=new Resolver(directory,'unused','unused',async(_binary,args)=>{
+      assert.equal(args.at(-1),`https://www.youtube.com/watch?v=${id}`);
+      assert.equal(args[args.indexOf('-f')+1],'bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio');
+      return {stdout:JSON.stringify({url,id,title:'Big Buck Bunny',channel:'Blender',duration:60,ext:'m4a'})};
+    },async(requested,options)=>{
+      assert.equal(requested,url);
+      const stream=Readable.from([bytes]);
+      stream.statusCode=options.range?206:200;
+      stream.headers={'content-type':'audio/mp4'};
+      return stream;
+    });
+    await resolver.load();
+    const track=await resolver.importYoutube(id);
+    assert.equal(track.title,'Big Buck Bunny');
+    assert.equal(track.artist,'Blender');
+    assert.equal(track.durationMs,60000);
+    assert.deepEqual(await resolver.importYoutube(id),track);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
 
 test('speech transport preserves byte ranges and hides publisher URLs behind an expiring local route',async()=>{
   const controller=new AbortController(),calls=[];

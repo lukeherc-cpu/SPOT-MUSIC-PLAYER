@@ -83,7 +83,7 @@ function libraryItem(x,cls='side-list'){const pinned=(prefs.sidePinned||[]).incl
 const SIDE_FILTERS=[['playlists','Playlists'],['podcasts','Podcasts'],['artists','Artists']];
 function renderSidebar(){
   const filter=state.sideFilter,items=sidebarItems();
-  document.querySelector('#sidebar').innerHTML=`<div class="brand"><span class="mark"><i></i><i></i><i></i></span>Cadence</div><div class="side-head"><strong>Your Library</strong><button class="pill create-pill" data-action="create" aria-label="Create playlist">${icon('plus')}Create</button>${button('library-page','Open Your Library as a full page','expand')}</div><div class="chips" role="group" aria-label="Filter Your Library">${filter?`<button class="chip clear" data-action="side-filter" data-value="" aria-label="Show everything">${icon('close')}</button>`:''}${SIDE_FILTERS.filter(([k])=>!filter||k===filter).map(([k,t])=>`<button class="chip ${filter===k?'on':''}" data-action="side-filter" data-value="${k}" aria-pressed="${filter===k}">${t}</button>`).join('')}</div><div class="side-items" data-drag-list="side" aria-label="Your Library items">${items.length?items.map(x=>libraryItem(x)).join(''):`<p class="side-empty">${filter==='podcasts'?'Follow podcasts to see them here.':filter==='artists'?'Artists you play show up here.':'Nothing here yet.'}</p>`}</div><p class="side-hint muted">Drag to reorder. Right-click to pin or remove.</p><button class="nav" data-action="nav" data-page="import">${icon('download')}Import from Spotify</button>`;
+  document.querySelector('#sidebar').innerHTML=`<div class="brand"><span class="mark"><i></i><i></i><i></i></span>Cadence</div><div class="side-head"><strong>Your Library</strong><button class="pill create-pill" data-action="create" aria-label="Create playlist">${icon('plus')}Create</button>${button('library-page','Open Your Library as a full page','expand')}</div><div class="chips" role="group" aria-label="Filter Your Library">${filter?`<button class="chip clear" data-action="side-filter" data-value="" aria-label="Show everything">${icon('close')}</button>`:''}${SIDE_FILTERS.filter(([k])=>!filter||k===filter).map(([k,t])=>`<button class="chip ${filter===k?'on':''}" data-action="side-filter" data-value="${k}" aria-pressed="${filter===k}">${t}</button>`).join('')}</div><div class="side-items" data-drag-list="side" aria-label="Your Library items">${items.length?items.map(x=>libraryItem(x)).join(''):`<p class="side-empty">${filter==='podcasts'?'Follow podcasts to see them here.':filter==='artists'?'Artists you play show up here.':'Nothing here yet.'}</p>`}</div><p class="side-hint muted">Drag to reorder. Right-click to pin or remove.</p><button class="nav" data-action="nav" data-page="import">${icon('download')}Import music</button>`;
 }
 const TABS=[['home','Home','home'],['search','Search','search'],['library','Your Library','library']];
 function activeTab(){const t=state.route.type;return ['home','search','library','profile'].includes(t)?t:state.route.tab||'';}
@@ -141,6 +141,7 @@ function topCard(top){
 }
 function searchView(){
   if(!state.query.trim())return `<h1>Search</h1><h2 class="eyebrow">Browse all</h2>${categories()}`;
+  if(state.query.trim().length<2)return `<p class="empty-state">Keep typing to search.</p>`;
   const data=state.route.data||{},filter=state.filter,top=data.top,podcastFirst=top?.kind==='podcast';
   const songs=data.tracks||[],playlistFirst=top?.kind==='playlist',topCount=state.library.versions?.[songs[4]?.isrc]?.isrc===songs[5]?.isrc&&songs[5]?6:5;
   const playlists=['All','Playlists'].includes(filter)?cards('Playlists',data.playlists):'';
@@ -239,7 +240,9 @@ function importView(){
   return `<div class="import-page"><h1>Bring your music with you</h1><section class="account-card">${head}</section>
     ${a.signedIn&&a.loading?skeleton('rail'):''}${a.mixes.length?`<h2>Your mixes</h2><div class="pick-list">${a.mixes.map(pick).join('')}</div>`:a.signedIn&&!a.loading&&!a.error?'<p class="muted">No mixes found yet. Spotify makes them after some listening.</p>':''}
     ${a.playlists.length?`<h2>Your playlists</h2><div class="pick-list">${a.playlists.map(pick).join('')}</div>`:''}
-    <div class="form"><h2>Or paste a link</h2><p>Paste a public Spotify playlist or album link. Keep its songs, order and artwork in your library.</p><form id="import-form"><label for="spotify-link">Spotify link</label><input id="spotify-link" name="link" placeholder="https://open.spotify.com/playlist/…" required><button class="primary" ${state.importing?'disabled':''}>${state.importing?'Importing…':'Import songs'}</button></form></div></div>`;
+    <div class="form"><h2>Or paste a link</h2><p>Paste a public Spotify playlist or album link. Keep its songs, order and artwork in your library.</p><form id="import-form"><label for="spotify-link">Spotify link</label><input id="spotify-link" name="link" placeholder="https://open.spotify.com/playlist/…" required><button class="primary" ${state.importing?'disabled':''}>${state.importing?'Importing…':'Import songs'}</button></form></div>
+    <div class="form"><h2>Import from MP3</h2><button class="secondary" data-action="import-mp3" ${state.importing?'disabled':''}>Choose MP3 files</button></div>
+    <div class="form"><h2>Import from YouTube audio</h2><form id="youtube-import-form"><label for="youtube-link">YouTube video link</label><input id="youtube-link" name="link" type="url" placeholder="https://www.youtube.com/watch?v=…" required><button class="primary" ${state.importing?'disabled':''}>Import audio</button></form></div></div>`;
 }
 async function loadSpotify(force=false){
   const a=state.account;if(a.loading||a.progress)return;
@@ -251,6 +254,21 @@ async function loadSpotify(force=false){
     const lib=await call('spotifyLibrary');a.signedIn=lib.signedIn!==false;a.name=lib.name||null;a.playlists=lib.playlists||[];a.mixes=lib.mixes||[];a.error=lib.error||null;
   }catch(e){a.error=e.message;}
   finally{a.loading=false;if(state.route.type==='import')render();}
+}
+async function importAudio(command,link){
+  if(state.importing)return;
+  state.importing=true;
+  try{
+    const result=await call(command,link);
+    if(!result)return;
+    state.library=result.library;
+    const failed=result.failed?` · ${result.failed} couldn't be imported`:'';
+    toast(`Imported ${result.count} ${result.count===1?'track':'tracks'}${failed}`);
+    if(state.route.type==='import'){
+      const imported=result.library.playlists.find(playlist=>playlist.id==='imported-audio');
+      await visit({type:'detail',data:{...imported,local:true,subtitle:'Playlist'}});
+    }else render();
+  }finally{state.importing=false;}
 }
 async function importSpotify(){
   const a=state.account,cards=[...a.mixes,...a.playlists].filter(x=>a.picked.has(x.uri));if(!cards.length||a.progress)return;
@@ -351,12 +369,19 @@ async function visit(route,push=true){
   if(route.type==='home'){void loadDiscover();void loadNewEpisodes();}
   if(route.type==='import')void loadSpotify();
   if(route.data)return;let loader;
-  if(route.type==='home')loader=()=>call('home');else if(route.type==='search'&&state.query.trim())loader=()=>call('search',state.query.trim());else if(route.type==='browse')loader=()=>call('browse',route.title);else if(route.type==='collection')loader=()=>call('collection',route.uri);else if(route.type==='album')loader=()=>call('album',route.track);else if(route.type==='show')loader=()=>call('episodes',route.show);else if(route.type==='radio')loader=()=>call('radio',route.seed);
+  if(route.type==='home')loader=()=>call('home');else if(route.type==='search'&&state.query.trim().length>=2)loader=()=>call('search',state.query.trim(),ticket);else if(route.type==='browse')loader=()=>call('browse',route.title);else if(route.type==='collection')loader=()=>call('collection',route.uri);else if(route.type==='album')loader=()=>call('album',route.track);else if(route.type==='show')loader=()=>call('episodes',route.show);else if(route.type==='radio')loader=()=>call('radio',route.seed);
   if(!loader)return;state.route.loading=true;render();
-  try{const data=await loader();if(ticket!==state.request)return;state.route.data=data;if(route.type==='home')state.home=data;if(['search','collection','album','detail','radio'].includes(route.type)&&data.tracks?.length)void call('prefetch',data.tracks.slice(0,2)).catch(()=>{});}
+  try{const data=await loader();if(ticket!==state.request)return;state.route.data=data;if(route.type==='home')state.home=data;if(['search','collection','album','detail','radio'].includes(route.type)&&data.tracks?.length&&route.type!=='search')void call('prefetch',data.tracks.slice(0,2)).catch(()=>{});}
   catch(e){if(ticket!==state.request)return;state.route.error=e.message;}
   finally{if(ticket===state.request){state.route.loading=false;render();}}
 }
+api.onSearchProgress(({ticket,data})=>{
+  if(ticket!==state.request||state.route.type!=='search')return;
+  const previous=state.route.data?.tracks?.[0]?.isrc;
+  state.route.data=data;
+  if(data.tracks?.length&&data.tracks[0].isrc!==previous)void call('prefetch',data.tracks.slice(0,2)).catch(()=>{});
+  render();
+});
 async function reloadLibrary(){state.library=await call('library');if(!state.home.mixes?.length){const music=[...new Map([...state.library.history.map(x=>x.track),...state.library.favorites].filter(t=>t.source!=='PODCAST').map(t=>[t.isrc,t])).values()];const artists=[...new Set(music.map(t=>t.artist))].slice(0,3);state.home={mixes:artists.map((artist,i)=>({id:`daily-mix-${i+1}`,title:`Daily Mix ${i+1}`,subtitle:artist+' and your recent favorites',tracks:music.filter(t=>t.artist===artist),artwork:music.find(t=>t.artist===artist)?.albumArtUrl})),rails:[],songs:music.slice(0,10)};}}
 function refreshDetail(){const d=state.route.data;if(!d)return;if(d.liked)d.tracks=state.library.favorites;else if(d.saves)d.tracks=state.library.saves||[];else if(d.local){const p=state.library.playlists.find(x=>x.id===d.id);if(p)d.tracks=p.tracks;}else if(d.smart){const s=(prefs.smart||[]).find(x=>x.id===d.id);if(s)d.tracks=smartTracks(s);}}
 async function setLibrary(promise){state.library=await promise;refreshDetail();}
@@ -558,6 +583,7 @@ document.addEventListener('click',async event=>{
     case'spotify-retry':await loadSpotify(true);break;
     case'spotify-pick':{const set=state.account.picked;if(set.has(value))set.delete(value);else set.add(value);render();break;}
     case'spotify-select-all':{const a=state.account,all=[...a.mixes,...a.playlists];if(all.every(x=>a.picked.has(x.uri)))a.picked.clear();else all.forEach(x=>a.picked.add(x.uri));render();break;}
+    case'import-mp3':element.disabled=true;try{await importAudio('importMp3');}finally{element.disabled=false;}break;
     case'spotify-import':await importSpotify();break;
     case'menu-album':{const track=state.menu;state.menu=null;state.full=false;await visit({type:'album',track,title:track.album||'Album'});break;}
     case'menu-append':state.modal={type:'append',tracks:[state.menu]};state.menu=null;renderOverlays();break;
@@ -616,7 +642,7 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('input',event=>{
   const el=event.target;
-  if(el.id==='search-input'){state.query=el.value;clearTimeout(searchTimer);searchTimer=setTimeout(()=>visit({type:'search'},false),300);}
+  if(el.id==='search-input'){state.query=el.value;++state.request;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(state.route.type==='search')void visit({type:'search'},false);},200);}
   else if(el.id==='page-find'){state.pageQuery=el.value;render();}
   else if(el.id==='library-find'){state.libraryQuery=el.value;render();}
   else if(el.matches('[data-seek]')){seeking=true;el.style.setProperty('--played',`${Number(el.value)/10}%`);}
@@ -643,6 +669,12 @@ document.addEventListener('submit',async event=>{
   event.preventDefault();
   try{const form=event.target;
     if(form.id==='import-form'){if(state.importing)return;const link=new FormData(form).get('link');state.importing=true;form.querySelector('button').disabled=true;try{const result=await call('import',link);state.library=result.library;toast(`Imported ${result.count} songs`);await visit({type:'library'});}finally{state.importing=false;}}
+    else if(form.id==='youtube-import-form'){
+      if(state.importing)return;
+      const button=form.querySelector('button');
+      button.disabled=true;
+      try{await importAudio('importYoutube',new FormData(form).get('link'));}finally{button.disabled=false;}
+    }
     else if(form.id==='create-form'){state.library=await call('create',new FormData(form).get('name'));state.modal=null;toast('Playlist created');render();}
     else if(form.id==='new-playlist-form'){const name=String(new FormData(form).get('name')||'').trim();const tracks=state.modal.tracks;state.library=await call('create',name);const created=state.library.playlists[0];await eachTrack(tracks,t=>call('append',created.id,t));state.modal=null;state.selected.clear();toast(`Created "${created.title}" with ${tracks.length} ${tracks.length===1?'song':'songs'}`);render();}
     else if(form.id==='name-form'){prefs.displayName=String(new FormData(form).get('name')||'').trim().slice(0,40);savePrefs();toast('Name saved');render();}

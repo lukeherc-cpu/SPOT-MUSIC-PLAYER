@@ -1,11 +1,11 @@
-import {app,BrowserWindow,ipcMain,protocol,nativeTheme,net,session,safeStorage} from 'electron';
+import {app,BrowserWindow,ipcMain,protocol,nativeTheme,net,session,safeStorage,dialog} from 'electron';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {readFile,writeFile,rename,rm} from 'node:fs/promises';
 import {Catalog,resource} from './catalog.mjs';
 import {Store,cleanTrack} from './store.mjs';
-import {Resolver} from './resolver.mjs';
+import {Resolver,youtubeVideoId} from './resolver.mjs';
 import {browse,recommendations,albumForTrack,radio,categories} from './discovery.mjs';
 import {findClean} from './clean.mjs';
 import {CleanVerifier} from './clean-verify.mjs';
@@ -13,7 +13,7 @@ import {searchMusicSongs} from './ytmusic.mjs';
 import {searchPodcasts,episodes} from './podcasts.mjs';
 import {ArtworkCache} from './artwork.mjs';
 import {SubtitleEngine,lyrics} from './subtitles.mjs';
-import {fold,topResult,withCleanVersion,withSavedVersions} from './search.mjs';
+import {progressiveSearch} from './search.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 protocol.registerSchemesAsPrivileged([{scheme:'spot',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true}},{scheme:'spot-audio',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true}},{scheme:'spot-art',privileges:{standard:true,secure:true,corsEnabled:true}}]);
@@ -93,19 +93,29 @@ async function newEpisodes(){
   }));
   return found.filter(Boolean).sort((a,b)=>b.publishedAt-a.publishedAt);
 }
-async function dispatch(command,value){
+async function dispatch(command,value,report){
   switch(command){
     case'library':return store.snapshot();
     case'version':return app.getVersion();
     case'search':{
-      const q=string(value);const [music,podcasts]=await Promise.allSettled([catalog.search(q),searchPodcasts(q)]);
-      const found=music.status==='fulfilled'?{...music.value}:{tracks:[],albums:[],artists:[],playlists:[],top:[],notice:'Spotify search is unavailable. Try again.'};
-      let shows=podcasts.status==='fulfilled'?podcasts.value:[];
-      // When Spotify's own top result is a podcast, make sure that show is in the playable podcast list.
-      const spotifyTop=found.top?.[0];
-      if(spotifyTop?.kind==='podcast'&&!shows.some(x=>fold(x.title)===fold(spotifyTop.title))){try{const exact=(await searchPodcasts(spotifyTop.title)).find(x=>fold(x.title)===fold(spotifyTop.title));if(exact)shows=[exact,...shows.filter(x=>x.feedUrl!==exact.feedUrl)];}catch{}}
-      found.tracks=withSavedVersions(await withCleanVersion(catalog,found.tracks||[]),store.snapshot().versions);
-      return{...found,shows,top:topResult(q,{...found,shows}),podcastNotice:podcasts.status==='rejected'?'Podcast directory is unavailable. Try again.':null};}
+      const q=string(value?.query).trim();
+      return progressiveSearch(q,catalog,searchPodcasts,store.snapshot().versions,data=>report(value.ticket,data));}
+    case'import-mp3':{
+      const selection=await dialog.showOpenDialog(win,{properties:['openFile','multiSelections'],filters:[{name:'MP3 audio',extensions:['mp3']}]});
+      if(selection.canceled)return null;
+      const tracks=[];
+      for(const file of selection.filePaths){
+        try{tracks.push(await resolver.importMp3(file));}catch{}
+      }
+      if(!tracks.length)throw Error('Could not import the selected MP3 files.');
+      return {library:await store.importAudio(tracks),count:tracks.length,failed:selection.filePaths.length-tracks.length};
+    }
+    case'import-youtube':{
+      const id=youtubeVideoId(string(value,1000));
+      if(!id)throw Error('Paste a link to a YouTube video.');
+      const track=await resolver.importYoutube(id);
+      return {library:await store.importAudio([track]),count:1};
+    }
     case'home':if(value===true){homeAt=0;homeNonce++;}return home();
     case'home-saved':return homeCache||savedHome();
     case'new-episodes':return newEpisodes();
@@ -179,7 +189,7 @@ app.whenReady().then(async()=>{
   });
   ipcMain.handle('spot:request',async(event,command,value)=>{
     if(event.sender!==win?.webContents||!event.senderFrame?.url.startsWith('spot://app/'))throw Error('Untrusted caller.');
-    try{return{ok:true,value:await dispatch(command,value)};}catch(e){return{ok:false,error:e.message||'Something went wrong. Try again.'};}
+    try{return{ok:true,value:await dispatch(command,value,(ticket,data)=>{if(Number.isSafeInteger(ticket)&&!event.sender.isDestroyed())event.sender.send('spot:search-progress',{ticket,data});})};}catch(e){return{ok:false,error:e.message||'Something went wrong. Try again.'};}
   });
   createWindow();
 }).catch(error=>{console.error('Could not start Cadence:',error.message);app.exit(1);});

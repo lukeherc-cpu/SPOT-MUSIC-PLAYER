@@ -89,10 +89,12 @@ test('desktop library, dedicated browse pages, album menu, cached playback and s
     await mkdir(path.join(root,'test-results/screenshots'),{recursive:true});
     await page.screenshot({path:path.join(root,'test-results/screenshots/player.png')});
     await page.getByRole('button',{name:'Close player',exact:true}).click();
-    await page.getByRole('button',{name:'Import from Spotify',exact:true}).click();
+    await page.getByRole('button',{name:'Import music',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Bring your music with you',exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Log in with Spotify',exact:true})).toBeVisible();
     await expect(page.getByRole('textbox',{name:'Spotify link'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Choose MP3 files'})).toBeVisible();
+    await expect(page.getByRole('textbox',{name:'YouTube video link'})).toBeVisible();
     await page.getByRole('button',{name:'Home',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Daily Mixes',exact:true})).toBeVisible();
     await page.locator('[data-row-head="mixes"]').click({button:'right'});

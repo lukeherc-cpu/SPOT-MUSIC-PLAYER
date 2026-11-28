@@ -59,3 +59,30 @@ export async function withCleanVersion(catalog,tracks){
   }catch{}
   return pairVersions(tracks);
 }
+
+
+export async function progressiveSearch(query,catalog,searchPodcasts,versions,report){
+  let found={},shows=[],podcastNotice=null;
+  const snapshot=()=>({...found,shows,podcastNotice,top:topResult(query,{...found,shows})});
+  const publish=()=>report(snapshot());
+  const music=catalog.search(query).then(async result=>{
+    const tracks=result.tracks||[];
+    found={...result,tracks:withSavedVersions(pairVersions(tracks),versions)};
+    publish();
+    const enriched=await withCleanVersion(catalog,tracks);
+    found={...found,tracks:withSavedVersions(enriched,versions)};
+    publish();
+  },()=>{found={notice:'Spotify search is unavailable. Try again.'};publish();});
+  const podcasts=searchPodcasts(query).then(result=>{shows=result;publish();},()=>{
+    podcastNotice='Podcast directory is unavailable. Try again.';publish();
+  });
+  await Promise.all([music,podcasts]);
+  const top=found.top?.[0];
+  if(top?.kind==='podcast'&&!shows.some(show=>fold(show.title)===fold(top.title))){
+    try{
+      const exact=(await searchPodcasts(top.title)).find(show=>fold(show.title)===fold(top.title));
+      if(exact)shows=[exact,...shows.filter(show=>show.feedUrl!==exact.feedUrl)];
+    }catch{}
+  }
+  return snapshot();
+}
