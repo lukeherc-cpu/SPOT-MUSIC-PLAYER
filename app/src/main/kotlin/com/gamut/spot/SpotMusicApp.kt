@@ -193,6 +193,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                 } }
                             }
                         }
+                        if (homeFilter == "Podcasts" && follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
                         if (homeFilter != "Music") item(key = "featured-podcast") {
                             if (home.episodes.isEmpty() && home.podcastsLoading) DiscoverySkeleton()
                             else PodcastEpisodeCards(
@@ -206,7 +207,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                             home.rails.flatMap { it.cards }.firstOrNull { it.type == "album" }?.let { card -> item { FeaturedRelease(card) { vm.openCard(card) } } }
                         }
                         if (homeFilter != "Music") {
-                            if (follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
+                            if (homeFilter == "All" && follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
                             item { NewEpisodeRail(home.newEpisodes, newShows, vm) }
                         }
                         if (homeFilter != "Podcasts" && !home.loading) {
