@@ -75,7 +75,6 @@ internal fun PodcastPreview(
         if (!active) return@DisposableEffect onDispose {}
         val preview = ExoPlayer.Builder(context).build()
         var usingVideo = episode.videoUrl != null
-        var triedAudio = false
         val listener = object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 hasVideo = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
@@ -88,9 +87,8 @@ internal fun PodcastPreview(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (usingVideo && !triedAudio && episode.videoUrl != episode.audioUrl) {
+                if (usingVideo && episode.videoUrl != episode.audioUrl) {
                     usingVideo = false
-                    triedAudio = true
                     preview.setMediaItem(MediaItem.fromUri(episode.audioUrl))
                     preview.prepare()
                 } else {

@@ -302,9 +302,8 @@ class SpotViewModel @Inject constructor(
                     try {
                         val result = PodcastRecommendations.discover(podcastRepository, history, followedShows.value, rotation)
                         _home.update { it.copy(shows = result.shows, podcastReason = result.reason) }
-                        val previews = (followedShows.value.take(1) + result.shows.take(2)).distinctBy { it.feedUrl }.mapNotNull { show ->
-                            try { podcastRepository.episodes(show).firstOrNull()?.let { HomeEpisode(show, it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                        }
+                        val shows = (followedShows.value.take(1) + result.shows.take(2)).distinctBy { it.feedUrl }
+                        val previews = coroutineScope { shows.map { show -> async { latestEpisode(show) } }.awaitAll().filterNotNull() }
                         _home.update { it.copy(episodes = previews) }
                     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                     finally { if (currentCoroutineContext().isActive) _home.update { it.copy(podcastsLoading = false) } }
@@ -325,7 +324,7 @@ class SpotViewModel @Inject constructor(
         val shows = followedShows.value.take(16)
         if (shows.isEmpty()) { _home.update { it.copy(newEpisodes = emptyList()) }; _newShows.value = emptySet(); return }
         val latest = coroutineScope {
-            shows.map { show -> async { try { podcastRepository.episodes(show).firstOrNull()?.let { HomeEpisode(show, it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } }.awaitAll().filterNotNull()
+            shows.map { show -> async { latestEpisode(show) } }.awaitAll().filterNotNull()
         }
         val fresh = latest.filter { item ->
             when (val seen = podcastStore.seenEpisode(item.show.feedUrl)) {
@@ -336,6 +335,14 @@ class SpotViewModel @Inject constructor(
         _newShows.value = fresh.mapTo(hashSetOf()) { it.show.feedUrl }
         _home.update { it.copy(newEpisodes = latest.sortedByDescending { item -> publishedAt(item.episode.published) }) }
     }
+    private suspend fun latestEpisode(show: PodcastShow): HomeEpisode? = try {
+        podcastRepository.episodes(show).firstOrNull()?.let { HomeEpisode(show, it) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     private fun publishedAt(value: String): Long = runCatching { java.time.ZonedDateTime.parse(value.trim(), java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
         .recoverCatching { java.time.OffsetDateTime.parse(value.trim()).toInstant().toEpochMilli() }.getOrDefault(0L)
     fun openBrowse(category: BrowseCategory) {
@@ -617,8 +624,9 @@ class SpotViewModel @Inject constructor(
             return
         }
         val trackId = "youtube:$id"
-        if (downloads.states.value[trackId] == DownloadState.Done) {
-            _messages.tryEmit("This audio is already in Downloads.")
+        val existing = downloads.states.value[trackId]
+        if (existing != null && existing !is DownloadState.Failed) {
+            _messages.tryEmit(if (existing == DownloadState.Done) "This audio is already in Downloads." else "This audio is already queued for import.")
             return
         }
         _importing.value = true

@@ -40,7 +40,15 @@ object PodcastFeedParser {
                 val source = alternate.getElementsByTagNameNS("https://podcastindex.org/namespace/1.0", "source").item(0) as? Element
                 source?.getAttribute("uri")?.takeIf { it.isNotBlank() }?.let { httpsUrl(it, feedUrl) }
             }
-            val video = media.firstOrNull { (type, _) -> type.startsWith("video/") }?.second ?: alternateVideo
+            val mediaContent = item.getElementsByTagNameNS("http://search.yahoo.com/mrss/", "content")
+            val mediaVideo = (0 until mediaContent.length).firstNotNullOfOrNull { index ->
+                val entry = mediaContent.item(index) as? Element ?: return@firstNotNullOfOrNull null
+                val video = entry.getAttribute("type").startsWith("video/", ignoreCase = true)
+                    || entry.getAttribute("medium").equals("video", ignoreCase = true)
+                if (!video) return@firstNotNullOfOrNull null
+                entry.getAttribute("url").takeIf { it.isNotBlank() }?.let { httpsUrl(it, feedUrl) }
+            }
+            val video = media.firstOrNull { (type, _) -> type.startsWith("video/") }?.second ?: alternateVideo ?: mediaVideo
             val url = media.firstOrNull { (type, _) ->
                 type.isBlank() || type.startsWith("audio/") || type in listOf("application/ogg", "application/octet-stream")
             }?.second ?: video ?: return@mapNotNull null
