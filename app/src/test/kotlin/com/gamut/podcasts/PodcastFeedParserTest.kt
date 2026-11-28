@@ -15,7 +15,9 @@ class PodcastFeedParserTest {
           <item><enclosure url="https://example.org/movie.mp4" type="video/mp4"/></item>
         </channel></rss>"""
         val episodes = PodcastFeedParser.parse(xml.toByteArray(), base)
-        assertEquals(2, episodes.size)
+        assertEquals(3, episodes.size)
+        assertEquals("https://example.org/movie.mp4", episodes.last().videoUrl)
+        assertEquals(episodes.last().videoUrl, episodes.last().audioUrl)
         val ep = episodes.first()
         assertEquals("A & B", ep.title)
         assertEquals("Hello world", ep.description)
@@ -26,6 +28,27 @@ class PodcastFeedParserTest {
         assertEquals(ep.track(show).isrc, ep.copy(title = "Renamed").track(show).isrc)
         assertEquals(ep.audioUrl, ep.track(show).directAudioUrl)
     }
+    @Test fun keepsAudioWhenPublisherOffersAlternateVideo() {
+        val xml = """<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><item>
+          <enclosure url="/episode.mp3" type="audio/mpeg"/>
+          <podcast:alternateEnclosure type="video/mp4"><podcast:source uri="/episode.mp4"/></podcast:alternateEnclosure>
+          <podcast:transcript url="/episode.vtt" type="text/vtt"/>
+        </item></channel></rss>"""
+        val episode = PodcastFeedParser.parse(xml.toByteArray(), base).single()
+        assertEquals("https://example.org/episode.mp3", episode.audioUrl)
+        assertEquals("https://example.org/episode.mp4", episode.videoUrl)
+        assertEquals("https://example.org/episode.vtt", episode.transcripts.single().url)
+    }
+
+    @Test fun acceptsDirectMediaRssVideo() {
+        val xml = """<rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item>
+          <media:content url="/episode.mp4" medium="video"/>
+        </item></channel></rss>"""
+        val episode = PodcastFeedParser.parse(xml.toByteArray(), base).single()
+        assertEquals("https://example.org/episode.mp4", episode.videoUrl)
+        assertEquals(episode.videoUrl, episode.audioUrl)
+    }
+
     @Test fun rejectsExternalEntitiesAndOversizedFeeds() {
         val xml = """<!DOCTYPE rss [<!ENTITY x SYSTEM "file:///etc/passwd">]><rss><channel><item><title>&x;</title></item></channel></rss>"""
         assertThrows(IllegalArgumentException::class.java) { PodcastFeedParser.parse(xml.toByteArray(), base) }

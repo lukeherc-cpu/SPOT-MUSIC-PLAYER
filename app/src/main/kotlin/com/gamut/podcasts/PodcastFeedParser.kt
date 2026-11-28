@@ -26,14 +26,36 @@ object PodcastFeedParser {
         val nodes = doc.getElementsByTagName("item")
         return (0 until minOf(nodes.length, 500)).mapNotNull { i ->
             val item = nodes.item(i) as? Element ?: return@mapNotNull null
-            val enclosure = item.getElementsByTagName("enclosure").item(0) as? Element ?: return@mapNotNull null
-            val type = enclosure.getAttribute("type").lowercase()
-            if (type.isNotBlank() && !type.startsWith("audio/") && type !in listOf("application/ogg", "application/octet-stream")) return@mapNotNull null
-            val url = httpsUrl(enclosure.getAttribute("url"), feedUrl) ?: return@mapNotNull null
+            val enclosures = item.getElementsByTagName("enclosure")
+            val media = (0 until enclosures.length).mapNotNull { index ->
+                val enclosure = enclosures.item(index) as? Element ?: return@mapNotNull null
+                val url = enclosure.getAttribute("url").takeIf { it.isNotBlank() }
+                    ?.let { httpsUrl(it, feedUrl) } ?: return@mapNotNull null
+                enclosure.getAttribute("type").substringBefore(';').trim().lowercase() to url
+            }
+            val alternates = item.getElementsByTagNameNS("https://podcastindex.org/namespace/1.0", "alternateEnclosure")
+            val alternateVideo = (0 until alternates.length).firstNotNullOfOrNull { index ->
+                val alternate = alternates.item(index) as? Element ?: return@firstNotNullOfOrNull null
+                if (!alternate.getAttribute("type").startsWith("video/", ignoreCase = true)) return@firstNotNullOfOrNull null
+                val source = alternate.getElementsByTagNameNS("https://podcastindex.org/namespace/1.0", "source").item(0) as? Element
+                source?.getAttribute("uri")?.takeIf { it.isNotBlank() }?.let { httpsUrl(it, feedUrl) }
+            }
+            val mediaContent = item.getElementsByTagNameNS("http://search.yahoo.com/mrss/", "content")
+            val mediaVideo = (0 until mediaContent.length).firstNotNullOfOrNull { index ->
+                val entry = mediaContent.item(index) as? Element ?: return@firstNotNullOfOrNull null
+                val video = entry.getAttribute("type").startsWith("video/", ignoreCase = true)
+                    || entry.getAttribute("medium").equals("video", ignoreCase = true)
+                if (!video) return@firstNotNullOfOrNull null
+                entry.getAttribute("url").takeIf { it.isNotBlank() }?.let { httpsUrl(it, feedUrl) }
+            }
+            val video = media.firstOrNull { (type, _) -> type.startsWith("video/") }?.second ?: alternateVideo ?: mediaVideo
+            val url = media.firstOrNull { (type, _) ->
+                type.isBlank() || type.startsWith("audio/") || type in listOf("application/ogg", "application/octet-stream")
+            }?.second ?: video ?: return@mapNotNull null
             val image = item.getElementsByTagNameNS("*", "image").item(0) as? Element
             PodcastEpisode(
                 id = item.text("guid").ifBlank { url }, title = item.text("title").ifBlank { "Untitled episode" },
-                audioUrl = url, description = item.text("description").replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(2000),
+                audioUrl = url, videoUrl = video, description = item.text("description").replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(2000),
                 published = item.text("pubDate"), durationMs = durationMs(item.text("duration")),
                 artwork = image?.getAttribute("href")?.let { httpsUrl(it, feedUrl) },
                 transcripts = item.getElementsByTagNameNS("https://podcastindex.org/namespace/1.0", "transcript").let { sources ->

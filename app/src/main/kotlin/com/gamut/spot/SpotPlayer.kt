@@ -53,7 +53,7 @@ internal fun SpotMiniPlayer(track: Track, player: MusicPlayer, playing: Boolean,
             SArt(track.albumArtUrl, Modifier.size(44.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp, end = 4.dp)) {
                 Text(track.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (opening || awaiting) "Connecting…" else (if (track.isExplicit == true) "E · " else "") + track.artist, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (opening || awaiting) "Loading audio…" else (if (track.isExplicit == true) "E · " else "") + track.artist, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             SaveToggle(saved, "Save song", size = 24.dp, onClick = onSave)
             if (opening || awaiting) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { SkeletonPulse { Box(Modifier.size(24.dp).background(Color.White.copy(alpha = .25f), CircleShape)) } }

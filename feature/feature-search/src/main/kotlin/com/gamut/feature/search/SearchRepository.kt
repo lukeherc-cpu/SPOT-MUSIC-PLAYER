@@ -34,6 +34,8 @@ data class SearchResult(val tracks: List<Track>, val isFinal: Boolean, val artis
 interface SearchRepository {
     fun search(query: String): Flow<SearchResult>
 
+    fun search(query: String, spotifyTracks: suspend () -> List<Track>): Flow<SearchResult> = search(query)
+
     fun clearCache() {}
 }
 
@@ -52,7 +54,9 @@ class SearchRepositoryImpl @Inject constructor(
     private val itunesRateGate = Mutex()
     private val itunesRequestTimes = ArrayDeque<Long>()
 
-    override fun search(query: String): Flow<SearchResult> = channelFlow {
+    override fun search(query: String): Flow<SearchResult> = search(query) { spotify.search(query) }
+
+    override fun search(query: String, spotifyTracks: suspend () -> List<Track>): Flow<SearchResult> = channelFlow {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             send(SearchResult(emptyList(), true))
@@ -81,7 +85,7 @@ class SearchRepositoryImpl @Inject constructor(
         }
         launch {
             val tracks = try {
-                withTimeoutOrNull(25_000L) { spotify.search(trimmed) }
+                withTimeoutOrNull(25_000L) { spotifyTracks() }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             events.send(Part.Spotify(tracks))
         }

@@ -143,6 +143,21 @@ class AndroidYtDlpEngine @Inject constructor(
         return searchBroad(query)
     }
 
+    suspend fun videoDetails(videoId: String): YoutubeCandidate = withContext(Dispatchers.IO) {
+        require(isValidYoutubeVideoId(videoId))
+        ensureReady()
+        val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId")
+            .addOption("--no-playlist")
+            .addOption("--skip-download")
+            .addOption("--dump-single-json")
+            .addOption("--no-warnings")
+            .addOption("--extractor-args", CLIENT_ARGS)
+        val entry = searchLock.withLock { json.decodeFromString<SearchEntryJson>(YoutubeDL.getInstance().execute(request).out) }
+        check(entry.id == videoId && entry.title.isNotBlank()) { "Could not find the YouTube video" }
+        val channel = entry.channel ?: entry.uploader
+        YoutubeCandidate(videoId, entry.title, channel.orEmpty(), isTopicChannel(channel), entry.durationMsOrZero(), 0L, "songs", false)
+    }
+
     fun forget(videoId: String) {
         streamCache.keys.removeIf { it.startsWith("$videoId|") }
     }
@@ -151,14 +166,14 @@ class AndroidYtDlpEngine @Inject constructor(
         streamCache.clear()
     }
 
-    suspend fun audioUrl(videoId: String, quality: StreamQuality = StreamQuality.NORMAL): Result<String> {
-        val key = "$videoId|${quality.name}"
+    suspend fun audioUrl(videoId: String, quality: StreamQuality = StreamQuality.NORMAL, audioOnly: Boolean = false): Result<String> {
+        val key = "$videoId|${quality.name}|$audioOnly"
         streamCache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let {
             return Result.success(it.url)
         }
         val deferred = streamInFlight.computeIfAbsent(key) {
             streamScope.async {
-                resolveWithRetry(videoId, quality).onSuccess { url ->
+                resolveWithRetry(videoId, quality, audioOnly).onSuccess { url ->
                     streamCache[key] = CachedUrl(url, expiryOf(url))
                     if (streamCache.size > MAX_STREAM_CACHE_ENTRIES) {
                         streamCache.keys.firstOrNull()?.let(streamCache::remove)
@@ -173,14 +188,14 @@ class AndroidYtDlpEngine @Inject constructor(
         }
     }
 
-    private suspend fun resolveWithRetry(videoId: String, quality: StreamQuality): Result<String> = withContext(Dispatchers.IO) {
+    private suspend fun resolveWithRetry(videoId: String, quality: StreamQuality, audioOnly: Boolean): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             ensureReady()
-            withTimeoutOrNull(AUDIO_RESOLVE_TIMEOUT_MS) { resolveAudioUrl(videoId, quality) }
+            withTimeoutOrNull(AUDIO_RESOLVE_TIMEOUT_MS) { resolveAudioUrl(videoId, quality, audioOnly) }
                 ?: error("Timed out resolving a playable source for this track")
         }.recoverCatching { error ->
             if (updater.recover()) {
-                withTimeoutOrNull(AUDIO_RESOLVE_TIMEOUT_MS) { resolveAudioUrl(videoId, quality) }
+                withTimeoutOrNull(AUDIO_RESOLVE_TIMEOUT_MS) { resolveAudioUrl(videoId, quality, audioOnly) }
                     ?: throw error
             } else {
                 throw error
@@ -188,9 +203,9 @@ class AndroidYtDlpEngine @Inject constructor(
         }
     }
 
-    private fun resolveAudioUrl(videoId: String, quality: StreamQuality): String {
+    private fun resolveAudioUrl(videoId: String, quality: StreamQuality, audioOnly: Boolean): String {
         val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId")
-            .addOption("-f", formatFor(quality))
+            .addOption("-f", if (audioOnly) formatFor(quality).removeSuffix("/best") else formatFor(quality))
             .addOption("--no-playlist")
             .addOption("--no-warnings")
             .addOption("--extractor-args", CLIENT_ARGS)

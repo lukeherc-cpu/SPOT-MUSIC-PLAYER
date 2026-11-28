@@ -13,7 +13,9 @@ import kotlinx.serialization.builtins.serializer
 import com.gamut.core.network.*
 import com.gamut.core.player.*
 import com.gamut.feature.library.LibraryRepository
+import com.gamut.feature.resolver.AndroidYtDlpEngine
 import com.gamut.feature.resolver.PrefetchCoordinator
+import com.gamut.feature.resolver.DownloadState
 import com.gamut.feature.resolver.TrackDownloadManager
 import com.gamut.feature.search.SearchRepository
 import com.gamut.podcasts.*
@@ -37,10 +39,8 @@ enum class LibrarySort(val label: String) { Recent("Recently played"), MostPlaye
 data class MusicRail(val title: String, val cards: List<SpotifyCard>)
 data class HomeEpisode(val show: PodcastShow, val episode: PodcastEpisode)
 data class SpotHome(val mixes: List<DailyMix> = emptyList(), val personal: List<DailyMix> = emptyList(), val newEpisodes: List<HomeEpisode> = emptyList(), val rails: List<MusicRail> = emptyList(), val songs: List<Track> = emptyList(), val shows: List<PodcastShow> = emptyList(), val podcastReason: String = "", val episodes: List<HomeEpisode> = emptyList(), val videos: List<YoutubeCandidate> = emptyList(), val loading: Boolean = true, val podcastsLoading: Boolean = true, val videosLoading: Boolean = true, val error: String? = null)
-data class SpotSearch(val query: String = "", val tracks: List<Track> = emptyList(), val rich: SpotifySearch = SpotifySearch(), val shows: List<PodcastShow> = emptyList(), val youtube: List<Track> = emptyList(), val youtubeLoading: Boolean = false, val youtubeError: String? = null, val musicLoading: Boolean = false, val podcastLoading: Boolean = false, val notice: String? = null, val podcastError: String? = null, val ready: Boolean = false)
+data class SpotSearch(val query: String = "", val tracks: List<Track> = emptyList(), val rich: SpotifySearch = SpotifySearch(), val shows: List<PodcastShow> = emptyList(), val youtube: List<Track> = emptyList(), val youtubeLoading: Boolean = false, val youtubeError: String? = null, val musicLoading: Boolean = false, val podcastLoading: Boolean = false, val notice: String? = null, val podcastError: String? = null, val catalogLoading: Boolean = false)
 data class SpotDetail(val key: String, val title: String, val subtitle: String, val artwork: String? = null, val description: String = "", val tracks: List<Track> = emptyList(), val loading: Boolean = false, val error: String? = null, val spotify: SpotifyCollection? = null, val podcast: PodcastShow? = null, val episodes: List<PodcastEpisode> = emptyList(), val skipped: Int = 0)
-
-private const val SEARCH_SETTLE_MS = 8_000L
 
 internal object CleanMatch {
     val cleanLabel = Regex("\\bclean\\b|\\bedited\\b|radio edit|censored|clean version", RegexOption.IGNORE_CASE)
@@ -80,6 +80,8 @@ class SpotViewModel @Inject constructor(
     private val artistFollows: FollowRepository,
     val podcastSubtitles: com.gamut.speech.PodcastSubtitles,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
+    private val audioImport: SpotAudioImport,
+    private val ytDlp: AndroidYtDlpEngine,
     private val avatars: com.gamut.account.AvatarRepository,
     private val spotifyAccount: SpotifyAccountStore,
     private val resolveSource: com.gamut.feature.resolver.ResolveTrackSourceUseCase,
@@ -229,6 +231,7 @@ class SpotViewModel @Inject constructor(
                         if (_opening.value?.isrc == state.track.isrc) _opening.value = null
                         if (lastId != state.track.isrc) { recentRepository.record(state.track); countPlay(state.track); recordListen(state.track); lastId = state.track.isrc; preloadWords(state.track) }
                     }
+                    is PlaybackState.Paused -> if (_opening.value?.isrc == state.track.isrc) _opening.value = null
                     is PlaybackState.Error -> { _opening.value = null; _messages.tryEmit(state.message) }
                     else -> Unit
                 }
@@ -299,9 +302,8 @@ class SpotViewModel @Inject constructor(
                     try {
                         val result = PodcastRecommendations.discover(podcastRepository, history, followedShows.value, rotation)
                         _home.update { it.copy(shows = result.shows, podcastReason = result.reason) }
-                        val previews = (followedShows.value.take(1) + result.shows.take(2)).distinctBy { it.feedUrl }.mapNotNull { show ->
-                            try { podcastRepository.episodes(show).firstOrNull()?.let { HomeEpisode(show, it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                        }
+                        val shows = (followedShows.value.take(1) + result.shows.take(2)).distinctBy { it.feedUrl }
+                        val previews = coroutineScope { shows.map { show -> async { latestEpisode(show) } }.awaitAll().filterNotNull() }
                         _home.update { it.copy(episodes = previews) }
                     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                     finally { if (currentCoroutineContext().isActive) _home.update { it.copy(podcastsLoading = false) } }
@@ -322,7 +324,7 @@ class SpotViewModel @Inject constructor(
         val shows = followedShows.value.take(16)
         if (shows.isEmpty()) { _home.update { it.copy(newEpisodes = emptyList()) }; _newShows.value = emptySet(); return }
         val latest = coroutineScope {
-            shows.map { show -> async { try { podcastRepository.episodes(show).firstOrNull()?.let { HomeEpisode(show, it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } }.awaitAll().filterNotNull()
+            shows.map { show -> async { latestEpisode(show) } }.awaitAll().filterNotNull()
         }
         val fresh = latest.filter { item ->
             when (val seen = podcastStore.seenEpisode(item.show.feedUrl)) {
@@ -333,6 +335,14 @@ class SpotViewModel @Inject constructor(
         _newShows.value = fresh.mapTo(hashSetOf()) { it.show.feedUrl }
         _home.update { it.copy(newEpisodes = latest.sortedByDescending { item -> publishedAt(item.episode.published) }) }
     }
+    private suspend fun latestEpisode(show: PodcastShow): HomeEpisode? = try {
+        podcastRepository.episodes(show).firstOrNull()?.let { HomeEpisode(show, it) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     private fun publishedAt(value: String): Long = runCatching { java.time.ZonedDateTime.parse(value.trim(), java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
         .recoverCatching { java.time.OffsetDateTime.parse(value.trim()).toInstant().toEpochMilli() }.getOrDefault(0L)
     fun openBrowse(category: BrowseCategory) {
@@ -381,34 +391,37 @@ class SpotViewModel @Inject constructor(
         searchJob?.cancel()
         youtubeJob?.cancel()
         val q = query.trim()
-        _search.value = SpotSearch(query = query, musicLoading = q.length >= 2, podcastLoading = q.length >= 2)
-        if (q.length < 2) return
+        val loading = q.length >= 2
+        _search.value = SpotSearch(query = query, musicLoading = loading, podcastLoading = loading, catalogLoading = loading)
+        if (!loading) return
         searchJob = viewModelScope.launch {
-            delay(300)
+            delay(200)
             supervisorScope {
-                val music = launch {
+                val spotify = async { withTimeoutOrNull(25_000L) { catalog.searchAll(q) } ?: error("Spotify search timed out") }
+                launch {
                     try {
-                        searchRepository.search(q).collect { result ->
+                        var warmed = emptyList<String>()
+                        searchRepository.search(q) { spotify.await().tracks }.collect { result ->
                             _search.update { it.copy(tracks = withCleanVersions(result.tracks), musicLoading = !result.isFinal, notice = result.catalogNotice) }
-                            prefetch.prefetch(result.tracks.take(2))
+                            val best = result.tracks.take(2)
+                            val ids = best.map { it.isrc }
+                            if (ids.isNotEmpty() && ids != warmed) {
+                                warmed = ids
+                                prefetch.prefetch(best)
+                            }
                         }
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { _search.update { it.copy(musicLoading = false, notice = "Music search is unavailable. Try again.") } }
                 }
-                val spotify = launch {
-                    try { val result = catalog.searchAll(q); _search.update { it.copy(rich = result) } }
-                    catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                launch {
+                    try { val result = spotify.await(); _search.update { it.copy(rich = result, catalogLoading = false) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { _search.update { it.copy(catalogLoading = false) } }
                 }
-                val podcasts = launch {
+                launch {
                     try { val shows = podcastRepository.search(q); _search.update { it.copy(shows = shows, podcastLoading = false) } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { _search.update { it.copy(podcastLoading = false, podcastError = "Podcast search is unavailable. Try again.") } }
-                }
-                // Results show all at once, in their final order, so sections never jump around while sources answer.
-                // A slow source doesn't hold the page past SEARCH_SETTLE_MS; its results join when they arrive.
-                launch {
-                    withTimeoutOrNull(SEARCH_SETTLE_MS) { joinAll(music, spotify, podcasts) }
-                    _search.update { it.copy(ready = true) }
                 }
             }
         }
@@ -514,6 +527,8 @@ class SpotViewModel @Inject constructor(
         _detail.value = SpotDetail(show.feedUrl, show.title, show.author, show.artwork, loading = true, podcast = show)
         detailJob = viewModelScope.launch { loadPodcast(show, refresh) }
     }
+    suspend fun previewTranscript(track: Track): PodcastTranscript? = podcastRepository.transcript(track)
+
     private suspend fun loadPodcast(show: PodcastShow, refresh: Boolean = false) {
         try {
             val episodes = podcastRepository.episodes(show, refresh)
@@ -572,6 +587,78 @@ class SpotViewModel @Inject constructor(
     }
     fun addToPlaylist(id: Long, track: Track) = viewModelScope.launch { library.appendTrack(id, track); prefetch.prepareSaved(track); _messages.emit("Added to playlist") }
     fun deletePlaylist(id: Long) = viewModelScope.launch { library.deletePlaylist(id); closeDetail(); _messages.emit("Playlist deleted") }
+    fun importMp3(files: List<android.net.Uri>) {
+        if (files.isEmpty() || _importing.value) return
+        _importing.value = true
+        viewModelScope.launch {
+            var imported = 0
+            try {
+                for (file in files) {
+                    try {
+                        audioImport.mp3(file)
+                        imported++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+                val failed = files.size - imported
+                val message = when {
+                    imported == 0 -> "Couldn't import the selected files. Choose valid MP3 files and check available storage."
+                    failed > 0 -> "$imported MP3 files added to Downloads. $failed couldn't be imported."
+                    imported == 1 -> "MP3 added to Downloads."
+                    else -> "$imported MP3 files added to Downloads."
+                }
+                _messages.emit(message)
+            } finally {
+                _importing.value = false
+            }
+        }
+    }
+
+    fun importYoutubeAudio(link: String) {
+        if (_importing.value) return
+        val id = linkedYoutubeVideoId(link)
+        if (id == null) {
+            _messages.tryEmit("Paste a link to a YouTube video.")
+            return
+        }
+        val trackId = "youtube:$id"
+        val existing = downloads.states.value[trackId]
+        if (existing != null && existing !is DownloadState.Failed) {
+            _messages.tryEmit(if (existing == DownloadState.Done) "This audio is already in Downloads." else "This audio is already queued for import.")
+            return
+        }
+        _importing.value = true
+        viewModelScope.launch {
+            try {
+                val video = ytDlp.videoDetails(id)
+                val track = Track(
+                    trackId, title = video.title, artist = video.channelName.ifBlank { "YouTube" },
+                    durationMs = video.durationMs, source = TrackSource.YOUTUBE, youtubeVideoId = id,
+                    albumArtUrl = "https://i.ytimg.com/vi/$id/hqdefault.jpg",
+                )
+                downloads.download(listOf(track), audioOnly = true)
+                _messages.emit("Import queued. You can follow its progress in download settings.")
+                launch {
+                    when (downloads.states.map { it[trackId] }.dropWhile { it == null }.first {
+                        it == DownloadState.Done || it is DownloadState.Failed || it == null
+                    }) {
+                        DownloadState.Done -> _messages.emit("YouTube audio added to Downloads.")
+                        is DownloadState.Failed -> _messages.emit("Couldn't import this video's audio. Try again.")
+                        else -> Unit
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _messages.emit("Couldn't open this YouTube video. Check the link and try again.")
+            } finally {
+                _importing.value = false
+            }
+        }
+    }
+
     fun importSpotify(link: String) {
         if (_importing.value) return
         _importing.value = true

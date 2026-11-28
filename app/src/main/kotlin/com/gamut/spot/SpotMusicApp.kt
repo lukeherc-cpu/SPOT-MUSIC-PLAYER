@@ -2,6 +2,8 @@ package com.gamut.spot
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -37,6 +39,7 @@ import com.gamut.BuildConfig
 import com.gamut.core.model.*
 import com.gamut.core.network.SpotifyCard
 import com.gamut.core.player.StreamQuality
+import com.gamut.feature.library.isLocal
 import com.gamut.podcasts.PodcastShow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -65,7 +68,8 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
     val cleanChoices by vm.cleanChoices.collectAsState()
     val shared by sharedLink.collectAsState()
     val loaded = when (val state = playback) { is PlaybackState.Playing -> state.track; is PlaybackState.Paused -> state.track; else -> null }
-    val track = opening ?: loaded
+    val queue by vm.player.queue.collectAsState()
+    val track = opening ?: loaded ?: queue.tracks.getOrNull(queue.currentIndex).takeIf { playback is PlaybackState.Loading }
     val isPlaying = playback is PlaybackState.Playing
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
@@ -73,13 +77,14 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
     var saveTrack by remember { mutableStateOf<Track?>(null) }
     var artistTrack by remember { mutableStateOf<Track?>(null) }
     var queueSheet by remember { mutableStateOf(false) }
-    val queue by vm.player.queue.collectAsState()
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
     var pullRequested by remember { mutableStateOf(false) }
     var addToPlaylist by remember { mutableStateOf<Track?>(null) }
     var createSheet by remember { mutableStateOf(false) }
     var createName by remember { mutableStateOf<String?>(null) }
     var importLink by rememberSaveable { mutableStateOf("") }
+    var youtubeLink by rememberSaveable { mutableStateOf<String?>(null) }
+    val mp3Picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), vm::importMp3)
     var libraryFilter by rememberSaveable { mutableStateOf("All") }
     var homeFilter by rememberSaveable { mutableStateOf("All") }
     var searchFilter by rememberSaveable { mutableStateOf("All") }
@@ -96,6 +101,11 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
     val favoriteIds = remember(favorites) { favorites.mapTo(hashSetOf()) { it.isrc } }
     val currentId = loaded?.isrc
     fun navigate(next: Page) { keyboard?.hide(); vm.closeDetail(); page = next; fullPlayer = false }
+    fun pickMp3() {
+        libraryFilter = "Downloads"
+        navigate(Page.Library)
+        mp3Picker.launch(arrayOf("audio/mpeg", "audio/mp3"))
+    }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(shared) { if (shared != null) { importLink = shared!!; navigate(Page.Import); consumeLink() } }
     LaunchedEffect(detail?.key) { if (page == Page.Import && detail?.key?.toLongOrNull() != null) page = Page.Library }
@@ -116,7 +126,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                Column(Modifier.background(Brush.verticalGradient(listOf(Black.copy(alpha = .94f), Color.Black)))) {
+                Column(Modifier.background(Brush.verticalGradient(listOf(Black.copy(alpha = .70f), Black.copy(alpha = .90f))))) {
                     if (track != null) SpotMiniPlayer(track, vm.player, isPlaying, opening != null, track.isrc in favoriteIds,
                         onOpen = { fullPlayer = true }, onSave = { vm.saveToLiked(track); saveTrack = track }, onBounds = { miniBounds = it })
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().height(62.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -135,12 +145,14 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                 }
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            val scrollUnderDock = detail == null && browse == null && page in listOf(Page.Home, Page.Search, Page.Library)
+            val listPadding = PaddingValues(bottom = 24.dp + if (scrollUnderDock) padding.calculateBottomPadding() else 0.dp)
+            Box(Modifier.fillMaxSize().then(if (scrollUnderDock) Modifier else Modifier.padding(padding))) {
                 if (detail?.key?.startsWith("spotify:artist:") == true || detail?.key?.startsWith("artist-for:") == true) SpotArtistScreen(detail!!, vm, favoriteIds, currentId, vm::backDetail) { actions = it }
                 else if (detail != null) SpotCollectionScreen(detail!!, vm, favoriteIds, currentId, onBack = vm::backDetail, onMore = { actions = it }, onImport = { importLink = detail!!.key; navigate(Page.Import) })
                 else if (browse != null) SpotBrowseScreen(browse!!, home, vm, favoriteIds, currentId, onMore = { actions = it })
                 else when (page) {
-                    Page.Home -> PullToRefreshBox(isRefreshing = pullRequested && home.loading, onRefresh = { pullRequested = true; vm.refreshHome() }, indicator = {}) { LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    Page.Home -> PullToRefreshBox(isRefreshing = pullRequested && home.loading, onRefresh = { pullRequested = true; vm.refreshHome() }, indicator = {}) { LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding) {
                         item {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 SAvatar({ navigate(Page.Settings) })
@@ -181,6 +193,13 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                 } }
                             }
                         }
+                        if (homeFilter != "Music") item(key = "featured-podcast") {
+                            if (home.episodes.isEmpty() && home.podcastsLoading) DiscoverySkeleton()
+                            else PodcastEpisodeCards(
+                                if (homeFilter == "All") home.episodes.take(1) else home.episodes,
+                                vm, !fullPlayer, padding.calculateBottomPadding(), isPlaying && track?.source != TrackSource.PODCAST, track?.isrc,
+                            )
+                        }
                         if (homeFilter != "Podcasts") {
                             item { DailyMixRail(home.mixes, home.loading, vm::openMix) }
                             if (home.personal.isNotEmpty()) item { DailyMixRail(home.personal, false, vm::openMix, title = "Made for you") }
@@ -190,7 +209,6 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                             if (follows.isNotEmpty()) item { PodcastRail("Your shows", follows.sortedByDescending { it.feedUrl in newShows }.take(12), newShows, vm::openShow) }
                             item { NewEpisodeRail(home.newEpisodes, newShows, vm) }
                         }
-                        if (homeFilter == "All") item { if (home.podcastsLoading) DiscoverySkeleton() else PodcastEpisodeCards(home.episodes.take(1), vm) }
                         if (homeFilter != "Podcasts" && !home.loading) {
                             home.rails.take(1).forEach { rail -> item("home-${rail.title}") { SCardRail(rail.title, rail.cards, vm::openCard) } }
                             item { CategoryRail("Explore your genres", BrowseCategory.entries.filter { it.genre != null }.shuffled(kotlin.random.Random(home.mixes.firstOrNull()?.id.hashCode() + recent.size)).take(6), home.rails.flatMap { it.cards }.mapNotNull { it.artwork }.distinct(), vm::openBrowse) }
@@ -203,7 +221,6 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                 PodcastRail("Find your next podcast", home.shows, emptySet(), vm::openShow)
                                 if (home.podcastReason.isNotBlank()) Text(home.podcastReason, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                             }
-                            if (homeFilter == "Podcasts") item { if (home.podcastsLoading) DiscoverySkeleton() else PodcastEpisodeCards(home.episodes, vm) }
                         }
                         if (recent.isNotEmpty()) {
                             item { SHeading("Recently played") }
@@ -216,7 +233,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                         PageTitle("Search", { navigate(Page.Settings) })
                         SearchInput(search.query, vm::search)
                         if (search.query.isBlank()) {
-                            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                            LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding) {
                                 // Browse page: shortcuts, things to watch and hear, then genres, podcast topics and moods. No audiobooks.
                                 val art = home.rails.flatMap { it.cards }.mapNotNull { it.artwork }.distinct()
                                 fun group(value: BrowseGroup) = BrowseCategory.entries.filter { it.group == value }
@@ -239,7 +256,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                 items(SEARCH_FILTERS) { filter -> SChip(filter, searchFilter == filter) { searchFilter = filter } }
                             }
                             val typing = search.query.trim().length < 2
-                            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                            LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding) {
                                 if (searchFilter == "YouTube") {
                                     item { Text("YouTube", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp)) }
                                     item { Text("Search for clean versions, live performances and more. Try adding ‘clean’ to your search.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
@@ -249,9 +266,6 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                     if (!typing && !search.youtubeLoading && search.youtubeError == null && search.youtube.isEmpty()) item { Text("No YouTube results yet. Try a song title and artist.", color = Muted, modifier = Modifier.padding(16.dp)) }
                                 } else if (typing) {
                                     item { Text("Keep typing to search songs, artists, podcasts and playlists.", color = Muted, modifier = Modifier.padding(24.dp)) }
-                                } else if (!search.ready) {
-                                    // One skeleton until every source has answered, so placeholder sections never flash by.
-                                    item(key = "search-skeleton") { SearchSkeleton() }
                                 } else {
                                 // Sections follow the query: an artist's name puts Artists first, a show name puts Podcasts first, a mood or era puts Playlists first.
                                 val order = SearchRanking.order(search.query, search.tracks, search.shows, search.rich.playlists, search.rich.artists, search.rich.albums, search.rich.top)
@@ -290,9 +304,14 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                     "Songs" -> search.tracks.isEmpty()
                                     "Podcasts" -> search.shows.isEmpty() && search.rich.podcasts.isEmpty()
                                     "Playlists" -> search.rich.playlists.isEmpty()
-                                    else -> search.tracks.isEmpty() && search.shows.isEmpty() && search.rich.albums.isEmpty() && search.rich.playlists.isEmpty() && search.rich.artists.isEmpty()
+                                    else -> search.tracks.isEmpty() && search.shows.isEmpty() && search.rich.albums.isEmpty() && search.rich.playlists.isEmpty() && search.rich.artists.isEmpty() && search.rich.podcasts.isEmpty()
                                 }
-                                val stillLoading = when (searchFilter) { "Songs" -> search.musicLoading; "Podcasts" -> search.podcastLoading; else -> false }
+                                val stillLoading = when (searchFilter) {
+                                    "Songs" -> search.musicLoading
+                                    "Podcasts" -> search.podcastLoading || search.catalogLoading
+                                    "Artists", "Playlists" -> search.catalogLoading
+                                    else -> search.musicLoading || search.podcastLoading || search.catalogLoading
+                                }
                                 if (empty && stillLoading) item { SearchSkeleton() }
                                 else if (empty) item { Text("No results. Try another song, artist or show.", color = Muted, modifier = Modifier.padding(24.dp)) }
                                 }
@@ -336,7 +355,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                             LibrarySort.MostPlayed -> downloadedTracks.sortedByDescending { listening.songCount(it.isrc) }
                             LibrarySort.Alphabetical -> downloadedTracks.sortedBy { it.title.lowercase() }
                         } }
-                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding) {
                             if (libraryFilter in listOf("All", "Playlists")) {
                                 item { SLibraryRow("Liked Songs", "Playlist · ${favorites.size} songs", null, liked = true, downloaded = vm.isDownloaded(favorites, downloadedIds)) { vm.openPlaylist("liked") } }
                                 if (libraryGrid) {
@@ -357,11 +376,14 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                                 else item { TextButton(onClick = { searchFilter = "Podcasts"; navigate(Page.Search); vm.search("popular podcasts") }, modifier = Modifier.padding(8.dp)) { Text("Find podcasts to follow", color = Color.White) } }
                             }
                             if (libraryFilter == "Downloads") {
+                                if (importing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                                 val saved = sortedDownloads
-                                if (saved.isEmpty()) item { Text("Songs you download will appear here.", color = Muted, modifier = Modifier.padding(24.dp)) }
+                                if (saved.isEmpty()) item { Text("Downloaded and imported songs will appear here.", color = Muted, modifier = Modifier.padding(24.dp)) }
                                 items(saved, key = { it.isrc }) { song -> STrack(song, currentId == song.isrc, song.isrc in favoriteIds, onPlay = { vm.play(song, saved) }, onMore = { actions = song }) }
                             }
                             item { TextButton(onClick = { navigate(Page.Import) }, modifier = Modifier.padding(8.dp)) { Icon(Icons.Outlined.Download, null); Spacer(Modifier.width(8.dp)); Text("Import from Spotify", color = Color.White) } }
+                            item { TextButton(enabled = !importing, onClick = ::pickMp3, modifier = Modifier.padding(horizontal = 8.dp)) { Icon(Icons.Outlined.AudioFile, null); Spacer(Modifier.width(8.dp)); Text("Import from MP3") } }
+                            item { TextButton(enabled = !importing, onClick = { youtubeLink = "" }, modifier = Modifier.padding(horizontal = 8.dp)) { Icon(Icons.Outlined.Download, null); Spacer(Modifier.width(8.dp)); Text("Import from YouTube audio") } }
                         }
                     }
                     Page.Import -> SpotImportScreen(vm, importLink, { importLink = it }, importing, onBack = { navigate(Page.Library) }, onImportLink = { keyboard?.hide(); vm.importSpotify(importLink) })
@@ -385,7 +407,30 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
                 ActionTile(Icons.Outlined.QueueMusic, "Create playlist", "Start with a name, then add music") { createSheet = false; createName = "" }
                 ActionTile(Icons.Outlined.Download, "Import from Spotify", "Paste a playlist or album link") { createSheet = false; navigate(Page.Import) }
+                if (!importing) {
+                    ActionTile(Icons.Outlined.AudioFile, "Import from MP3", "Choose MP3 files from your device") { createSheet = false; pickMp3() }
+                    ActionTile(Icons.Outlined.Download, "Import from YouTube audio", "Paste a link to a video") { createSheet = false; youtubeLink = "" }
+                }
             }
+        }
+        youtubeLink?.let { link ->
+            AlertDialog(
+                onDismissRequest = { youtubeLink = null },
+                title = { Text("Import from YouTube audio") },
+                text = {
+                    OutlinedTextField(link, { youtubeLink = it }, label = { Text("YouTube video link") }, singleLine = true,
+                        isError = link.isNotBlank() && linkedYoutubeVideoId(link) == null)
+                },
+                confirmButton = {
+                    TextButton(enabled = !importing && linkedYoutubeVideoId(link) != null, onClick = {
+                        youtubeLink = null
+                        libraryFilter = "Downloads"
+                        navigate(Page.Library)
+                        vm.importYoutubeAudio(link)
+                    }) { Text("Import audio") }
+                },
+                dismissButton = { TextButton(onClick = { youtubeLink = null }) { Text("Cancel") } },
+            )
         }
         createName?.let { name -> AlertDialog(onDismissRequest = { createName = null }, containerColor = Card, title = { Text("Give your playlist a name") }, text = { OutlinedTextField(name, { createName = it }, singleLine = true) }, confirmButton = { TextButton(onClick = { vm.createPlaylist(name); createName = null }) { Text("Create") } }, dismissButton = { TextButton(onClick = { createName = null }) { Text("Cancel", color = Color.White) } }) }
         actions?.let { song -> ModalBottomSheet(onDismissRequest = { actions = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Color(0xFF222222)) {
@@ -400,12 +445,12 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
                 if (detail?.key == "liked" || detail?.key?.toLongOrNull() != null) MenuRow(Icons.Outlined.RemoveCircleOutline, "Remove from this playlist") { vm.removeFromCollection(song, detail!!.key); actions = null }
                 MenuRow(Icons.Outlined.QueueMusic, "Add to queue") { vm.enqueue(song); actions = null }
                 MenuRow(Icons.Outlined.QueueMusic, "Go to queue") { actions = null; queueSheet = true }
-                if (song.source != TrackSource.PODCAST) MenuRow(Icons.Outlined.Album, "Go to album") { actions = null; fullPlayer = false; vm.openAlbum(song) }
-                if (song.source != TrackSource.PODCAST) MenuRow(Icons.Outlined.Person, "Go to artist") { artistTrack = song; actions = null }
-                if (song.source != TrackSource.PODCAST) MenuRow(Icons.Outlined.Download, "Download") { vm.download(song); actions = null }
+                if (song.source != TrackSource.PODCAST && !song.isLocal) MenuRow(Icons.Outlined.Album, "Go to album") { actions = null; fullPlayer = false; vm.openAlbum(song) }
+                if (song.source != TrackSource.PODCAST && !song.isLocal) MenuRow(Icons.Outlined.Person, "Go to artist") { artistTrack = song; actions = null }
+                if (song.source != TrackSource.PODCAST && !song.isLocal) MenuRow(Icons.Outlined.Download, "Download") { vm.download(song); actions = null }
                 val cleanOriginal = vm.cleanOriginal(song)
                 if (cleanOriginal != null) MenuRow(Icons.Outlined.SwapHoriz, "Replace audio source") { vm.changeCleanSource(cleanOriginal, detail?.key); actions = null }
-                else if (song.isExplicit != true && song.source != TrackSource.PODCAST && song.source != TrackSource.YOUTUBE) MenuRow(Icons.Outlined.SwapHoriz, "Replace audio source") { vm.replaceAudioSource(song); actions = null }
+                else if (song.isExplicit != true && song.source != TrackSource.PODCAST && song.source != TrackSource.YOUTUBE && !song.isLocal) MenuRow(Icons.Outlined.SwapHoriz, "Replace audio source") { vm.replaceAudioSource(song); actions = null }
                 else if (song.isExplicit == true && song.source != TrackSource.PODCAST) {
                     if (vm.hasCleanVersion(song)) MenuRow(Icons.Outlined.SwapHoriz, "Change clean source") { vm.changeCleanSource(song, detail?.key); actions = null }
                     else MenuRow(Icons.Outlined.SwapHoriz, "Make a clean version") { vm.makeCleanVersion(song, detail?.key); actions = null }

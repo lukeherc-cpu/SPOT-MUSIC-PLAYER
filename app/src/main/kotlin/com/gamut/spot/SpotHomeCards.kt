@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gamut.core.network.SpotifyCard
 import com.gamut.core.network.YoutubeCandidate
@@ -72,15 +73,26 @@ internal fun FeaturedRelease(card: SpotifyCard, open: () -> Unit) {
 }
 
 @Composable
-internal fun PodcastEpisodeCards(episodes: List<HomeEpisode>, vm: SpotViewModel) {
+internal fun PodcastEpisodeCards(
+    episodes: List<HomeEpisode>,
+    vm: SpotViewModel,
+    previewEnabled: Boolean,
+    dockHeight: Dp,
+    musicPlaying: Boolean,
+    playingId: String?,
+) {
     if (episodes.isEmpty()) return
     SHeading("Episodes for you")
     episodes.take(3).forEachIndexed { index, item ->
         val song = item.episode.track(item.show)
         val save = LocalSaveTrack.current
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(9.dp)).background(listOf(Color(0xFF343A33), Color(0xFF642D40), Color(0xFF69432D))[index % 3]).padding(16.dp)) {
+            if (index == 0) {
+                PodcastPreview(item.episode, song, previewEnabled && playingId != song.isrc, dockHeight, musicPlaying, vm)
+                Spacer(Modifier.height(12.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                SArt(song.albumArtUrl, Modifier.size(if (index == 0) 100.dp else 72.dp).clickable { vm.openShow(item.show) })
+                SArt(song.albumArtUrl, Modifier.size(56.dp).clickable { vm.openShow(item.show) })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(song.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Text(item.show.title, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .7f), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { vm.openShow(item.show) })

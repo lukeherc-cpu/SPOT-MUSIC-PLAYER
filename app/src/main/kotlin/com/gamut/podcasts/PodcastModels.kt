@@ -14,6 +14,7 @@ data class PodcastEpisode(
     val published: String = "", val durationMs: Long = 0L, val artwork: String? = null,
     val transcripts: List<com.gamut.core.model.TranscriptSource> = emptyList(),
     val isExplicit: Boolean? = null,
+    val videoUrl: String? = null,
 ) {
     fun track(show: PodcastShow) = Track(
         isrc = "podcast:" + MessageDigest.getInstance("SHA-256").digest((show.feedUrl + "|" + id).toByteArray()).joinToString("") { "%02x".format(it) },
