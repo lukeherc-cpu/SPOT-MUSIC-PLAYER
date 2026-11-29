@@ -17,4 +17,5 @@ dependencies {
     implementation(libs.hilt.android)
     api(libs.androidx.media3.session)
     ksp(libs.hilt.compiler)
+    testImplementation("junit:junit:4.13.2")
 }

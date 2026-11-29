@@ -27,6 +27,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -43,6 +44,7 @@ import com.gamut.core.model.TrackSource
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.cos
@@ -1002,25 +1004,60 @@ class Media3MusicPlayer @Inject constructor(
         if (track.source == TrackSource.PODCAST || !isRemote(url)) return
         suspendCancellableCoroutine<Unit> { continuation ->
             scope.launch(Dispatchers.IO) {
+                val writer = AtomicReference<CacheWriter?>()
+                continuation.invokeOnCancellation { writer.get()?.cancel() }
                 val result = runCatching {
-                    if (isFullyCached(url)) return@runCatching
-                    val spec = DataSpec.Builder().setUri(url).setKey(cacheKeyFor(url)).build()
+                    val uri = Uri.parse(url)
+                    val customKey = cacheKeyFor(url)
+                    val key = customKey ?: url
+                    val cache = checkNotNull(cacheFactory.cache)
+                    // Google Video URLs advertise the complete representation size. A response to
+                    // an open-ended GET can omit that length or return only part of the stream.
+                    val expected = uri.getQueryParameter("clen")?.toLongOrNull()?.takeIf { customKey != null && it > 0 }
+                    if (expected != null && expected > CACHE_MAX_BYTES) throw IOException("Track is larger than the audio cache")
                     var progressStep = -1
-                    val writer = CacheWriter(cacheFactory.createDataSourceForDownloading(), spec, null) { length, cached, _ ->
-                        if (length > CACHE_MAX_BYTES || cached > CACHE_MAX_BYTES) throw IOException("Track is larger than the audio cache")
-                        if (reportProgress && length > 0) {
-                            val step = (cached * 100 / length).toInt().coerceIn(0, 100)
-                            if (step != progressStep) {
-                                progressStep = step
-                                scope.launch {
-                                    if (continuation.isActive) raiseProgress(RESOLVE_END + (CACHE_END - RESOLVE_END) * step / 100)
-                                }
-                            }
+                    fun write(position: Long, length: Long, reportBytes: (Long, Long) -> Unit) {
+                        if (!continuation.isActive) throw CancellationException()
+                        val spec = DataSpec.Builder().setUri(uri).setKey(customKey).setPosition(position).setLength(length).build()
+                        val next = CacheWriter(cacheFactory.createDataSourceForDownloading(), spec, null) { size, cached, _ ->
+                            if (size > CACHE_MAX_BYTES || cached > CACHE_MAX_BYTES) throw IOException("Track is larger than the audio cache")
+                            reportBytes(size, cached)
+                        }
+                        writer.set(next)
+                        try {
+                            if (!continuation.isActive) throw CancellationException()
+                            next.cache()
+                        } finally {
+                            writer.set(null)
                         }
                     }
-                    continuation.invokeOnCancellation { writer.cancel() }
-                    writer.cache()
-                    if (!isFullyCached(url)) throw IOException("The audio cache is incomplete")
+                    fun progress(size: Long, cached: Long) {
+                        if (!reportProgress || size <= 0) return
+                        val step = (cached * 100 / size).toInt().coerceIn(0, 100)
+                        if (step == progressStep) return
+                        progressStep = step
+                        scope.launch {
+                            if (continuation.isActive) raiseProgress(RESOLVE_END + (CACHE_END - RESOLVE_END) * step / 100)
+                        }
+                    }
+                    if (expected != null) {
+                        // Override any length inferred from an earlier partial response.
+                        val mutations = ContentMetadataMutations.setContentLength(ContentMetadataMutations(), expected)
+                        ContentMetadataMutations.setRedirectedUri(mutations, null)
+                        cache.applyContentMetadataMutations(key, mutations)
+                        cacheAudioRanges(expected, { position, length -> cache.getCachedLength(key, position, length) }) { position, length ->
+                            write(position, length) { _, cached -> progress(expected, position + cached) }
+                            // CacheDataSource can infer a smaller EOF when a server cuts a range short.
+                            cache.applyContentMetadataMutations(key, mutations)
+                        }
+                    } else {
+                        val cachedLength = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                        if (cachedLength <= 0 || !cache.isCached(key, 0L, cachedLength)) {
+                            write(0, C.LENGTH_UNSET.toLong(), ::progress)
+                        }
+                    }
+                    val length = expected ?: ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                    if (length <= 0 || !cache.isCached(key, 0L, length)) throw IOException("The audio cache is incomplete")
                 }
                 if (continuation.isActive) continuation.resumeWith(result)
             }
@@ -1028,13 +1065,6 @@ class Media3MusicPlayer @Inject constructor(
     }
 
     private fun isRemote(url: String): Boolean = Uri.parse(url).scheme in listOf("https", "http")
-
-    private fun isFullyCached(url: String): Boolean {
-        val cache = cacheFactory.cache ?: return false
-        val key = cacheKeyFor(url) ?: url
-        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-        return length > 0 && cache.isCached(key, 0L, length)
-    }
 
     private fun prefetchAllowed(): Boolean {
         val s = settings.state.value
