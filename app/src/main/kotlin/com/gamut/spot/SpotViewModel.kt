@@ -164,8 +164,6 @@ class SpotViewModel @Inject constructor(
     private val _cleanChoices = MutableStateFlow<CleanChoices?>(null)
     val cleanChoices = _cleanChoices.asStateFlow()
     private var cleanJob: Job? = null
-    private val _opening = MutableStateFlow<Track?>(null)
-    val opening = _opening.asStateFlow()
     private val _importing = MutableStateFlow(false)
     val importing = _importing.asStateFlow()
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -228,11 +226,9 @@ class SpotViewModel @Inject constructor(
             player.playbackState.collect { state ->
                 when (state) {
                     is PlaybackState.Playing -> {
-                        if (_opening.value?.isrc == state.track.isrc) _opening.value = null
                         if (lastId != state.track.isrc) { recentRepository.record(state.track); countPlay(state.track); recordListen(state.track); lastId = state.track.isrc; preloadWords(state.track) }
                     }
-                    is PlaybackState.Paused -> if (_opening.value?.isrc == state.track.isrc) _opening.value = null
-                    is PlaybackState.Error -> { _opening.value = null; _messages.tryEmit(state.message) }
+                    is PlaybackState.Error -> _messages.tryEmit(state.message)
                     else -> Unit
                 }
             }
@@ -542,7 +538,6 @@ class SpotViewModel @Inject constructor(
     fun play(track: Track, queue: List<Track>, context: String? = null) {
         playJob?.cancel()
         _playContext.value = context
-        _opening.value = track
         val list = queue.ifEmpty { listOf(track) }
         val index = list.indexOfFirst { it.isrc == track.isrc }.coerceAtLeast(0)
         player.setQueue(list, index)

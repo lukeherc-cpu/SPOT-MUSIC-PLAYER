@@ -61,7 +61,6 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
     val follows by vm.followedShows.collectAsState()
     val recent by vm.recents.collectAsState()
     val playback by vm.player.playbackState.collectAsState()
-    val opening by vm.opening.collectAsState()
     val importing by vm.importing.collectAsState()
     val downloadedTracks by vm.downloadedTracks.collectAsState()
     val newShows by vm.newShows.collectAsState()
@@ -69,7 +68,8 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
     val shared by sharedLink.collectAsState()
     val loaded = when (val state = playback) { is PlaybackState.Playing -> state.track; is PlaybackState.Paused -> state.track; else -> null }
     val queue by vm.player.queue.collectAsState()
-    val track = opening ?: loaded ?: queue.tracks.getOrNull(queue.currentIndex).takeIf { playback is PlaybackState.Loading }
+    val opening = playback is PlaybackState.Loading
+    val track = loaded ?: queue.tracks.getOrNull(queue.currentIndex).takeIf { opening }
     val isPlaying = playback is PlaybackState.Playing
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
@@ -127,7 +127,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 Column(Modifier.background(Brush.verticalGradient(listOf(Black.copy(alpha = .70f), Black.copy(alpha = .90f))))) {
-                    if (track != null) SpotMiniPlayer(track, vm.player, isPlaying, opening != null, track.isrc in favoriteIds,
+                    if (track != null) SpotMiniPlayer(track, vm.player, isPlaying, opening, track.isrc in favoriteIds,
                         onOpen = { fullPlayer = true }, onSave = { vm.saveToLiked(track); saveTrack = track }, onBounds = { miniBounds = it })
                     Row(Modifier.fillMaxWidth().navigationBarsPadding().height(62.dp), verticalAlignment = Alignment.CenterVertically) {
                         // Home, Search, Create, then Your Library at the far right. The profile picture is at the top left of each page.
@@ -393,7 +393,7 @@ fun SpotMusicApp(sharedLink: StateFlow<String?>, consumeLink: () -> Unit, vm: Sp
             }
         }
         SpotPlayerTransition(fullPlayer, miniBounds, track) {
-            if (track != null) SpotPlayerScreen(vm, track, isPlaying, opening != null, favoriteIds, onBack = { fullPlayer = false }, onMore = { actions = it }, onSave = { vm.saveToLiked(track); saveTrack = track })
+            if (track != null) SpotPlayerScreen(vm, track, isPlaying, opening, favoriteIds, onBack = { fullPlayer = false }, onMore = { actions = it }, onSave = { vm.saveToLiked(track); saveTrack = track })
         }
         }
         saveTrack?.let { song -> SpotSaveSheet(song, vm) { saveTrack = null } }
