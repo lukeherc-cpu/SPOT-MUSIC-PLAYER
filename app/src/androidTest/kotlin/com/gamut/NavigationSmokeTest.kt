@@ -93,13 +93,7 @@ class NavigationSmokeTest {
             assertTrue(device.wait(Until.hasObject(By.text("Browse all")), 5000))
             bottom(device, "Your Library")
             assertTrue(device.wait(Until.hasObject(By.text("UI Reference Playlist")), 5000))
-            if (!device.hasObject(By.text("Reference Podcast"))) {
-                // A song from a previous playback check can leave the mini-player above the dock.
-                device.findObject(By.text("Podcasts")).click()
-                assertTrue(device.wait(Until.hasObject(By.text("Reference Podcast")), 5000))
-                device.findObject(By.text("All")).click()
-            }
-            assertTrue(device.wait(Until.hasObject(By.text("UI Reference Playlist")), 5000))
+            assertNotNull(device.findObject(By.text("Reference Podcast")))
             screenshot(device, "library")
             device.findObject(By.text("UI Reference Playlist")).click()
             assertTrue(device.wait(Until.hasObject(By.text("First UI Song")), 5000))

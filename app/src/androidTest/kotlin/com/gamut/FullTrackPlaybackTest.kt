@@ -1,12 +1,15 @@
 package com.gamut
 
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.gamut.core.model.PlaybackState
 import com.gamut.core.model.Track
-import dagger.hilt.android.EntryPointAccessors
+import com.gamut.core.player.Media3MusicPlayer
+import com.gamut.core.player.PlaybackSettings
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -30,8 +33,12 @@ import org.junit.runner.RunWith
 class FullTrackPlaybackTest {
     @Test fun startsAfterEveryRangeIsCached() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val player = EntryPointAccessors.fromApplication(context, UiTestData::class.java).testMusicPlayer()
         val id = UUID.randomUUID().toString()
+        val isolatedCache = File(context.cacheDir, "playback-test-$id").apply { mkdirs() }
+        val isolatedContext = object : ContextWrapper(context) {
+            override fun getCacheDir(): File = isolatedCache
+        }
+        val player = Media3MusicPlayer(isolatedContext, PlaybackSettings(context))
         val audioBytes = 2 shl 20
         val wav = ByteArray(44 + audioBytes).also { bytes ->
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
