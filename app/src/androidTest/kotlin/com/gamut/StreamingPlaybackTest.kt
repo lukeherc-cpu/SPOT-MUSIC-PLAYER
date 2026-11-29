@@ -33,7 +33,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StreamingPlaybackTest {
-    @Test fun startsWhileDownloadingAndClearsLoadingWhenSkipping() = runBlocking {
+    @Test fun startsWhileDownloadingAndClearsLoadingWhenSkipping(): Unit = runBlocking {
         val player = isolatedPlayer()
         val slow = Track("slow", title = "Slow stream", artist = "Cadence", durationMs = 60_000)
         val next = slow.copy(isrc = "next", title = "Next stream")
@@ -70,7 +70,7 @@ class StreamingPlaybackTest {
         }
     }
 
-    @Test fun resumesAtTheSamePositionWhenTheConnectionStalls() = runBlocking {
+    @Test fun resumesAtTheSamePositionWhenTheConnectionStalls(): Unit = runBlocking {
         val player = isolatedPlayer()
         val track = Track("stalled", title = "Stalled stream", artist = "Cadence", durationMs = 60_000)
         val wav = fixture()
